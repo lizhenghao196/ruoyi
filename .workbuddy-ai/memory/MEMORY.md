@@ -15,6 +15,11 @@
 - 前端：`ruoyi-ui` 下 `npm run dev`，端口 80，proxy → 8080，日志 `ruoyi-ui/npm-dev.log`（根目录 `frontend.log` 是旧的，别认错）。
 - ⚠️ **后台启动绝不能加 `&`**：包装 shell 退出会连带回收 redis/java/npm；症状极具误导——日志停在 druid profile、`tasklist` 里没 java（看着像「启动慢」）。`> log 2>&1` 可以，用后台任务机制常驻。
 - ⚠️ **必须显式 `--server.port=8080`**：shell 注入 `SERVER__PORT=60044`（双下划线）被 Spring 宽松绑定成 `server.port`，会抢 60044 启动失败。
+- ⚠️ **改 mock 开关后页面没变，先怀疑 dev server 的增量编译缓存**（2026-12-01 实测）：
+  源码 `USE_MOCK=false`、编译也「成功」，但下发的 chunk 里该模块仍是 `true`；
+  硬刷新/无痕都救不了（bundle 本身就是旧的），**重启 `npm run dev` 才生效**
+  （还不行就删 `node_modules/.cache/babel-loader`）。
+  验证方法：`curl http://localhost/static/js/<n>.js` 抓 chunk 直接 grep `var USE_MOCK = exports.USE_MOCK`。
 - ⚠️ bash 里 `java` 不在 PATH，必须绝对路径。
 
 ## Element 弹窗 / CSS 通用坑
@@ -66,6 +71,18 @@
 - **读取文件 content 两种形态**：`cfgJsonOfContent()` —— 对象直接认，字符串先看首字符 `{`/`[` 再 try parse，**失败必须退回文本**。parse 结果挂 `file.json`，模板走 `<json-viewer :expand-depth="2">` 或 `<pre>`。`.profile-cfg__bar` 的「复制内容」跟着 `cfgCurrentFile`。
 - ⚠️ **集群关系右侧刷新必须 silent + 遮罩式 loading**：`doSearch(q, {silent:true})` 只置 `refreshing`、不置 `loading` —— 一旦 `loading=true` 刷新按钮自己就消失了。整页用根节点 `v-loading="refreshing"` + `element-loading-text="正在刷新系统画像..."`。
 - 细节（`refreshTopo`/`applyComponentLinks`/`disposeTopoChart`、`topoLabelOf` 不许削两段式名字、**悬浮卡片单击固定+复制**、像素断言要 A/B 不要 hex）→ `REF-systemProfile.md`。
+
+## 异常问题（abnormalIssue，2026-12-01 新建）
+- 文件：`views/tool/abnormalIssue/{index.vue,components/IssueAnnotateDialog.vue,components/IssueExpandPanel.vue}` + `api/tool/abnormalIssue.js`（**零共享**：接口/组件都 copy 自 execPageSimple，不 import 那边）。
+- ⚠️ **两套命名并存**：列表 `planExecIssues` 返回**下划线**（`aai_instance_atom_id`/`aai_function_name`），`queryAotmOfNode` 返回**驼峰**（`aaiInstanceAtomId`/`functions[].funcName`），展开匹配就是在这两套间做映射，别统一。
+- 文档给的是 `http://10.2.64.36:8121/api/executeIndex/...`，前端按网关约定写 `/python/api/executeIndex/...`（同 `/python/api/func/*` 规则，网关剥掉 `/python`）。
+- 展开行 = 简版「查看明细」的所属函数列表，**只放匹配到的那一个函数**，**去掉「执行」按钮**（其余 最新结果/历史结果/日志/跳过/结果确认 全保留）。
+- 字典 `abnormal_issue_status`（**value 就是中文值**，接口收中文）、菜单 2005；`sql/abnormalIssue_dict.sql` 可重复执行，入库后要 `del sys_dict:abnormal_issue_status`。
+- **页面刻意极简**：只有「最上面一行查询条件 + 表格 + 分页」，不要页头/卡片/图标/刷新按钮（用户 2026-12-01 明确要求，别再加回去）。
+- mock 开关 `api/tool/_mockFlagAbnormalIssue.js` 的 `USE_MOCK`（**默认 true**），假数据在 `_mockAbnormalIssue.js`（store 自洽：每行都能在节点明细里匹配到函数）；改状态要改 store 不是返回副本。
+- ⚠️ 展开行操作列**只有 历史结果 / 日志 / 结果确认**（「执行」「跳过」都删了，SKIP 分支也删），内层表格**不加 border**。
+- ⚠️ **重查列表不能清 `expandMap`**：`_rowKey` 用 `aait_issue_id`（跨刷新稳定）+ `expand-row-keys` 自己维护，`restoreExpand(快照)` 负责恢复；否则「标注→确定」后展开内容会凭空消失（用户报过）。
+- 校验：`Temp/ai_verify.mjs`（129 条）。内网 8121 不可达，本机看不到真实数据。
 
 ## 校验 / 协作
 - node 校验：`cd C:/Users/lenovo/AppData/Local/Temp && node --experimental-loader ./resolve_ext_loader.mjs ./test_xxx.mjs`；浏览器像素校验见技能 `ruoyi-ui-node-verify`。
