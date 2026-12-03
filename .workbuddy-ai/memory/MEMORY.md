@@ -81,21 +81,22 @@
 ## 休假报备（vacationReport，2026-12-02 新建）
 - 文件：`views/tool/vacationReport/{index.vue,components/RequestFormDialog.vue}` + `api/tool/vacationReport.js` + `_mockVacationReport.js`；菜单 `sql/vacationReport_menu.sql`（2010 常用工具 / 2011 休假报备，已入库），路由 `/commonTool/vacationReport`。
 - **开关在 `vacationReport.js` 顶部 `let USE_MOCK`**（⚠️ 2026-12-03 09:43 **用户自行改回 `false`**，后端无接口 ⇒ 该页会报错，不是 bug），`_mockFlagVacationReport.js` 已于 2026-12-03 删除，**别再建回来**；该文件已登记 `INLINE_FLAG_FILES` 白名单。
-- ⚠️ **后端没有 `/proxy/utils_base/validation/*`**（2026-12-03 实测 `NoResourceFoundException`，全后端源码无此 Controller）⇒ `USE_MOCK = false` 会让列表/下拉/新增/删除全部失败。⚠️ 直接 curl 这个路径会返回 **401**（JWT 过滤器在路由匹配前先拦），**别把 401 当成「接口存在」**。
-- 两个接口都是 **POST + JSON body**、一个地址干多件事：`/proxy/utils_base/validation/execute`（`executeType: select|insert`）、`/getData`（`dataType: applicant|timeList|typeList|substitute`）。成功码 `'0000'`。
+- ⚠️ **后端没有 `/proxy/utils_base/valication/*`**（2026-12-03 实测 `NoResourceFoundException`，全后端源码无此 Controller）⇒ `USE_MOCK = false` 会让列表/下拉/新增/删除全部失败。⚠️ 直接 curl 这个路径会返回 **401**（JWT 过滤器在路由匹配前先拦），**别把 401 当成「接口存在」**。
+- ⚠️ 接口前缀是 **`/proxy/utils_base/valication`** —— 就是 **valication**（不是 validation），后端拼写如此，**别"纠正"回去**。
+- 两个接口都是 **POST + JSON body**、一个地址干多件事：`/proxy/utils_base/valication/execute`（`executeType: select|insert`）、`/getData`（`dataType: applicant|timeList|typeList|substitute`）。成功码 `'0000'`。
 - 列表 = **同一接口调两次**（`{applicant:nickName}` / `{filler:nickName}`）`Promise.all` 合并，**按 id 去重**（无 id 用 applicant+date+timeList+typeList 兜底），按日期倒序。
 - 提交固定 `status:"0"`、`approver:""`、`filler = nickName`（弹窗不展示）。**`getMyRequestList` 真实分支返回数组** ⇒ mock 也必须返回数组（别再包 `{code,data}`，否则页面空表）。
-- ⚠️ **代班同事 `executeDate` 必填**（取休假日期）：日期一改就要**清空已选 + 重调**，并用 `substituteSeq` 丢弃乱序返回。mock 故意按周末/工作日给不同候选，方便肉眼验证。
+- ⚠️ **代班同事必传两个字段**：`executeDate`（休假日期）+ `applicant`（**申请者下拉的值**，2026-12-03 二次修正：不是登录人 nickName）。**日期或申请者任一变化**都要走 `resetSubstitutes()`（清空已选 + 清校验 + 重调），用 `substituteSeq` 丢弃乱序返回。mock 按周末/工作日给不同候选；mock 不按 applicant 过滤。
 - 校验脚本 `Temp/vr_verify.mjs`（98 条）+ 浏览器 `vr_shot.mjs` / `vr_flow.mjs`。
 
 ## 休假审批（vacationApproval，2026-12-03 新建）
 - 文件：`views/tool/vacationApproval/{index.vue,components/HistoryDialog.vue}` + `api/tool/vacationApproval.js` + `_mockVacationApproval.js`；菜单 `sql/vacationApproval_menu.sql`（2012，parent 2010 常用工具，已入库），路由 `/commonTool/vacationApproval`。**与 vacationReport 代码零共享**。
-- 接口全部复用 `/proxy/utils_base/validation/execute`：待审批 `{executeType:"select",status:"0"}`（**只请求一次**）；审批 `{executeType:"update",where:{applicant,date},status:"1"|"2"}`；历史 `Promise.all` 查 status=1 / 2 再聚合。
-- ⚠️ **这里的 `where` 是对象**（`{applicant,date}`），与 vacationReport 的 **JSON 字符串** 形态不同，**两边别互相抄**。
+- 接口全部复用 `/proxy/utils_base/valication/execute`：待审批 `{executeType:"select",status:"0"}`（**只请求一次**）；审批 `{executeType:"update",where:{applicant,date},status:"1"|"2"}`；历史 `Promise.all` 查 status=1 / 2 再聚合。
+- ⚠️ **`where` 两页统一传对象**（`{applicant, date}`），**绝不 `JSON.stringify`**（2026-12-03 用户纠正：之前 vacationReport 按文档示例写成序列化字符串是错的）。`buildWhere()` 仍保留但返回对象。
 - 历史弹窗 = `el-tabs`（通过/驳回，默认 `passed`），表格**无操作列**；列定义抽成 `COLUMNS` 数组，两个 pane 共用 `v-for` 渲染。
 - ⚠️ **Element 只给非激活 pane 设 `aria-hidden="true"`**，激活的那个属性是 `null` ⇒ 测试/选择器要用 `.el-tab-pane:not([aria-hidden="true"])`，写 `[aria-hidden="false"]` 会零命中。
 - 开关 `vacationApproval.js` 顶部 `let USE_MOCK`（⚠️ 2026-12-03 10:12 用户改成 `false`），已登记 `INLINE_FLAG_FILES`。校验脚本 `Temp/va_verify.mjs` + 浏览器 `va_flow_check.mjs`（4 条待审批 → 通过 1 条 → 3 条；历史通过 4 / 驳回 2）。
-- ⚠️ **休假报备 + 休假审批两页的请求 baseURL 都是 `/`**（2026-12-03 用户要求）：文件内 `const REQUEST_BASE_URL = "/"` + `apiRequest(config)` 包装（`request(Object.assign({baseURL}, config))`），所有调用点一律走 `apiRequest`，**不套 `/dev-api`** ⇒ 最终地址 `http://<host>/proxy/utils_base/validation/execute`。
+- ⚠️ **休假报备 + 休假审批两页的请求 baseURL 都是 `/`**（2026-12-03 用户要求）：文件内 `const REQUEST_BASE_URL = "/"` + `apiRequest(config)` 包装（`request(Object.assign({baseURL}, config))`），所有调用点一律走 `apiRequest`，**不套 `/dev-api`** ⇒ 最终地址 `http://<host>/proxy/utils_base/valication/execute`。
   - 本地 dev server **只代理 `/dev-api`**，所以本地打 `/proxy/...` 会落到 history fallback（拿回 index.html）；要本地通必须再加 `devServer.proxy` 或部署到网关后面。
 
 ## 校验 / 协作

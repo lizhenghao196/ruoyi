@@ -19,12 +19,14 @@
       @submit.native.prevent
     >
       <el-form-item label="申请者" prop="applicant">
+        <!-- 申请者一变，代班候选人就跟着变：清空已选 + 重新拉取 -->
         <el-select
           v-model="form.applicant"
           class="vr-form__control"
           placeholder="请选择申请者"
           filterable
           :loading="applicantLoading"
+          @change="handleApplicantChange"
         >
           <el-option
             v-for="name in applicantOptions"
@@ -314,12 +316,14 @@ export default {
     },
 
     /**
-     * 拉代班同事（executeDate = 当前休假日期）
-     * ⚠️ 日期是必传参数，没有日期就不发请求，直接清空候选。
+     * 拉代班同事（executeDate = 当前休假日期，applicant = 申请者下拉的值）
+     * ⚠️ 两个参数都是必传：候选人是「那一天谁有空、且不是申请人本人」，
+     *    所以**休假日期或申请者任一变化都要重新调用**（见 resetSubstitutes）。
      */
     loadSubstitutes() {
       const executeDate = this.form.date;
-      if (!executeDate) {
+      const applicant = this.form.applicant;
+      if (!executeDate || !applicant) {
         this.substituteOptions = [];
         this.substituteLoading = false;
         return;
@@ -328,7 +332,7 @@ export default {
       this.substituteSeq = seq;
       this.substituteLoading = true;
 
-      getSubstituteOptions(executeDate)
+      getSubstituteOptions(executeDate, applicant)
         .then((res) => {
           if (seq !== this.substituteSeq) {
             return; // 已经有更新的请求了，丢弃这次结果
@@ -350,10 +354,10 @@ export default {
     },
 
     /**
-     * 休假日期变化
-     * 候选同事是按「那一天谁有空」算的 ⇒ 清空已选 + 重新调接口。
+     * 代班候选依赖「休假日期 + 申请者」两个条件，任一变化都走这里：
+     * 清空已选 → 清掉校验 → 重新拉候选。
      */
-    handleDateChange() {
+    resetSubstitutes() {
       this.form.substitute = "";
       this.substituteOptions = [];
       this.$nextTick(() => {
@@ -362,6 +366,16 @@ export default {
         }
       });
       this.loadSubstitutes();
+    },
+
+    /** 休假日期变化 */
+    handleDateChange() {
+      this.resetSubstitutes();
+    },
+
+    /** 申请者变化 */
+    handleApplicantChange() {
+      this.resetSubstitutes();
     },
 
     handleSubmit() {

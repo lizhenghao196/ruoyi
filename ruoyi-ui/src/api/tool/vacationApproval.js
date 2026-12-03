@@ -6,7 +6,7 @@ import request from "@/utils/request";
  *   true  → 全部走 ./_mockVacationApproval.js 的假数据
  *   false → 全部走真实接口
  *
- * ⚠️ 当前后端**没有** /proxy/utils_base/validation/* 这两个路由
+ * ⚠️ 当前后端**没有** /proxy/utils_base/valication/* 这两个路由
  *    （2026-12-03 实测 404 NoResourceFoundException），所以 false 会让整页报错。
  * ⚠️ 本文件已登记到 vue.config.js 的 ForceRebuildMockFlagPlugin 白名单，
  *    改完 1~2s 必定重编译（否则只差 1 字节的改动会被 webpack 读缓存吃掉）。
@@ -17,7 +17,7 @@ let USE_MOCK = false;
 /**
  * 休假审批（常用工具 > 休假审批）接口
  * ==========================================================================
- * 全部复用同一个地址 POST /proxy/utils_base/validation/execute，
+ * 全部复用同一个地址 POST /proxy/utils_base/valication/execute，
  * 靠 body 里的 executeType 区分动作：
  *
  *   待审批列表  { executeType: "select", status: "0" }        只请求一次
@@ -25,18 +25,17 @@ let USE_MOCK = false;
  *   历史记录    { executeType: "select", status: "1" } 和 { status: "2" }
  *               两次 Promise.all 并发，再按 status 聚合成两个 tab
  *
- * ⚠️ `where` 这里是**对象**（`{ applicant, date }`），不是字符串。
- *    注意与 vacationReport.js 的区别：那边文档给的是 `"where":"{\"applicant\":...}"`
- *    这种序列化字符串，这边给的是对象形态，**两边别互相抄**。
+ * ⚠️ `where` 统一传**对象**（`{ applicant, date }`），**不要 `JSON.stringify`**。
+ *    休假报备页（vacationReport.js）也已统一成对象，两页保持一致。
  * ==========================================================================
  */
 
 /** 休假审批接口前缀，换网关/换环境只改这里 */
-const VACATION_API_BASE = "/proxy/utils_base/validation";
+const VACATION_API_BASE = "/proxy/utils_base/valication";
 
 /**
  * 本页所有请求的 baseURL —— 直接打**根路径**，不套 `/dev-api` 前缀。
- * 最终地址 = /proxy/utils_base/validation/execute
+ * 最终地址 = /proxy/utils_base/valication/execute
  * ⚠️ 本地 dev server 只代理 /dev-api，所以本地会打不到后端，需要网关/nginx 转发。
  */
 const REQUEST_BASE_URL = "/";
@@ -144,7 +143,7 @@ export function splitByStatus(rows) {
 /**
  * 查询待审批列表（**只请求一次**，不像休假报备那样查两次再合并）
  *
- * POST /proxy/utils_base/validation/execute
+ * POST /proxy/utils_base/valication/execute
  * body: { executeType: "select", status: "0" }
  *
  * @returns {Promise<Array>} 数组（调用处不用再 pickPayload）
@@ -165,7 +164,7 @@ export function getPendingList() {
 /**
  * 审批一条报备（通过 / 驳回共用）
  *
- * POST /proxy/utils_base/validation/execute
+ * POST /proxy/utils_base/valication/execute
  * body: {
  *   executeType: "update",
  *   where: { applicant: "张三", date: "2026-12-01" },   // ⚠️ 对象，不是字符串

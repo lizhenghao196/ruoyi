@@ -6,7 +6,7 @@ import request from "@/utils/request";
  *   true  → 全部走 ./_mockVacationReport.js 的假数据
  *   false → 全部走真实接口（后台文档给的两个地址）
  *
- * ⚠️ 当前后端**没有** /proxy/utils_base/validation/* 这两个路由
+ * ⚠️ 当前后端**没有** /proxy/utils_base/valication/* 这两个路由
  *    （实测 404 NoResourceFoundException），所以 false 会让整页报错，
  *    等后端部署后再改这里。
  * ⚠️ 本文件已登记到 vue.config.js 的 ForceRebuildMockFlagPlugin 白名单，
@@ -20,8 +20,8 @@ let USE_MOCK = false;
  * ==========================================================================
  *   USE_MOCK = true  → 全部走 ./_mockVacationReport.js 的假数据
  *   USE_MOCK = false → 全部走真实接口，路径就是后台文档给的两个：
- *                      POST /proxy/utils_base/validation/execute
- *                      POST /proxy/utils_base/validation/getData
+ *                      POST /proxy/utils_base/valication/execute
+ *                      POST /proxy/utils_base/valication/getData
  *   开关在本文件顶部，改一处整页生效。
  *
  * 两个接口都是 **POST + JSON body**，且都是「一个地址干多件事」，靠 body 里的
@@ -36,11 +36,11 @@ let USE_MOCK = false;
  */
 
 /** 休假报备接口前缀，换网关/换环境只改这里 */
-const VACATION_API_BASE = "/proxy/utils_base/validation";
+const VACATION_API_BASE = "/proxy/utils_base/valication";
 
 /**
  * 本页所有请求的 baseURL —— 直接打**根路径**，不套 `/dev-api` 前缀。
- * 最终地址 = /proxy/utils_base/validation/xxx
+ * 最终地址 = /proxy/utils_base/valication/xxx
  * ⚠️ 本地 dev server 只代理 /dev-api，所以本地会打不到后端，需要网关/nginx 转发。
  */
 const REQUEST_BASE_URL = "/";
@@ -192,7 +192,7 @@ export function sortRequestList(list) {
 /**
  * 提交报备
  *
- * POST /proxy/utils_base/validation/execute
+ * POST /proxy/utils_base/valication/execute
  * body: {
  *   executeType: "insert",
  *   applicant, date, timeList, typeList, substitute, phone,
@@ -250,30 +250,28 @@ export function submitVacationRequest({
 /**
  * 拼 where —— 修改/删除共用的筛选条件
  *
- * 文档给的形态是 `"where":"{\"applicant\":\"张三\",\"date\":\"2026-12-01\"}"`，
- * 即**序列化后的 JSON 字符串**，所以这里必须 `JSON.stringify`。
- * 单拎出来是为了「只此一处」，改格式（比如后端改成收对象）只动这里。
+ * ⚠️ `where` 传**对象**（`{ applicant, date }`），**不要 `JSON.stringify`**。
+ *    以前按文档示例写成序列化字符串，后端解析不到筛选条件，已纠正。
+ *    单拎出来是为了「只此一处」，改格式只动这里。
  *
  * @param {Object} p { applicant, date }
- * @returns {String}
+ * @returns {Object}
  */
 export function buildWhere({ applicant, date }) {
-  return JSON.stringify({ applicant, date });
+  return { applicant, date };
 }
 
 /**
  * 修改报备
  *
- * POST /proxy/utils_base/validation/execute
+ * POST /proxy/utils_base/valication/execute
  * body: {
  *   executeType: "update",
- *   where: "{\"applicant\":\"张三\",\"date\":\"2026-12-01\"}",   // 筛选条件
+ *   where: { applicant: "张三", date: "2026-12-01" },   // 筛选条件（对象）
  *   ...所有修改后的表单字段（applicant / date / timeList / typeList / substitute / phone）
  * }
  *
- * ⚠️ `where` 是**序列化后的 JSON 字符串**（不是对象），文档给的就是
- *    `"where":"{...}"` 这种带引号的形态，所以这里必须 `JSON.stringify`。
- *    换成对象会导致后端解析不到筛选条件（要么报错，要么改错行）。
+ * ⚠️ `where` 是**对象**，不是 JSON 字符串（与 vacationApproval.js 保持一致）。
  *
  * ⚠️ `where` 用**这一行的原始值**（origin），不是改完的新值：
  *    where 负责「找到哪一行」，其余字段才是「改成什么」。
@@ -308,10 +306,10 @@ export function updateVacationRequest({ origin, form }) {
 /**
  * 删除报备
  *
- * POST /proxy/utils_base/validation/execute
- * body: { executeType: "delete", where: "{\"applicant\":\"张三\",\"date\":\"2026-12-01\"}" }
+ * POST /proxy/utils_base/valication/execute
+ * body: { executeType: "delete", where: { applicant: "张三", date: "2026-12-01" } }
  *
- * `where` 同样是**序列化后的 JSON 字符串**，取这一行的 applicant + date。
+ * `where` 同样是**对象**，取这一行的 applicant + date。
  *
  * @param {Object} p
  * @param {String} p.applicant 该行申请者
@@ -338,7 +336,7 @@ export function deleteVacationRequest({ applicant, date }) {
 /**
  * 申请者 / 休假时长 / 休假类型（三个下拉共用这一个接口，靠 dataType 区分）
  *
- * POST /proxy/utils_base/validation/getData
+ * POST /proxy/utils_base/valication/getData
  * body: { dataType: "applicant" | "timeList" | "typeList" }
  * 返回: { code: "0000", data: ["唐文君", ...], msg: "" }
  *
@@ -359,24 +357,31 @@ export function getVacationOptions(dataType) {
 /**
  * 代班同事（**必须**多传 executeDate，取休假日期组件的值）
  *
- * POST /proxy/utils_base/validation/getData
- * body: { dataType: "substitute", executeDate: "2026-12-01" }
+ * POST /proxy/utils_base/valication/getData
+ * body: {
+ *   dataType: "substitute",
+ *   executeDate: "2026-12-01",   // 休假日期，必填
+ *   applicant: "张三"             // 当前登录用户 nickName，必填
+ * }
  * 返回: { code: "0000", data: ["苏琼沛", ...], msg: "" }
  *
  * ⚠️ executeDate 是必填 —— 候选人是「那一天谁有空」，所以**休假日期一改就要
  *    重新调用一次**，并且要把已选的代班同事清空（见弹窗 handleDateChange）。
+ * ⚠️ applicant 也是必填 —— 传当前登录用户的 nickName（store 的 nickName，
+ *    不是账号 name），后端据此排除申请人本人。
  *
  * @param {String} executeDate 'YYYY-MM-DD'
+ * @param {String} applicant   当前登录用户 nickName
  * @returns {Promise<{code, data, msg}>}
  */
-export function getSubstituteOptions(executeDate) {
+export function getSubstituteOptions(executeDate, applicant) {
   if (USE_MOCK) {
-    return mockApi("getSubstituteOptions", executeDate);
+    return mockApi("getSubstituteOptions", executeDate, applicant);
   }
   return apiRequest({
     url: `${VACATION_API_BASE}/getData`,
     method: "post",
-    data: { dataType: "substitute", executeDate },
+    data: { dataType: "substitute", executeDate, applicant },
   });
 }
 

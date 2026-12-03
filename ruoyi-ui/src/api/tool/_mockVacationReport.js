@@ -211,14 +211,17 @@ export function getVacationOptions(dataType) {
 }
 
 /**
- * 代班同事（executeDate 必填）
+ * 代班同事（executeDate 必填，applicant = 当前登录人 nickName）
  *
  * 周末值班人少 —— 故意让候选随日期变化，方便肉眼验证
  * 「改休假日期 → 接口重调 → 已选同事被清空」。
  *
+ * ⚠️ mock 不按 applicant 过滤（保持原候选集），真实接口由后端排除申请人本人。
+ *
  * @param {String} executeDate 'YYYY-MM-DD'
+ * @param {String} applicant   当前登录用户 nickName（mock 不使用）
  */
-export function getSubstituteOptions(executeDate) {
+export function getSubstituteOptions(executeDate, applicant) {
   const parts = String(executeDate || "").split("-");
   const year = Number(parts[0]);
   const month = Number(parts[1]);
