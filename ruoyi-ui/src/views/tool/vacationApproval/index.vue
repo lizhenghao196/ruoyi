@@ -128,6 +128,7 @@
 </template>
 
 <script>
+import { mapState } from "vuex";
 import { getPendingList, approveRequest } from "@/api/tool/vacationApproval";
 import HistoryDialog from "./components/HistoryDialog";
 
@@ -148,6 +149,17 @@ export default {
       // 正在审批的行 key（同一时间只处理一行，按钮置灰防连点）
       processingKey: "",
     };
+  },
+  computed: {
+    /**
+     * 当前登录用户中文名（审批时作为 approver 传给后端）。
+     *
+     * ⚠️ 必须写成「对象形式 + state.user.nickName」：store 模块**没开 namespaced**，
+     *    `mapState(["nickName"])` 会去读 `state.nickName`（不存在）→ 静默 undefined。
+     */
+    ...mapState({
+      nickName: (state) => state.user.nickName,
+    }),
   },
   created() {
     this.getList();
@@ -185,8 +197,9 @@ export default {
     /**
      * 通过 / 驳回
      *
-     * 接口参数：{ executeType: "update", where: { applicant, date }, status }
-     * where 取**这一行的原始值**定位记录，status 是 1（通过）/ 2（驳回）。
+     * 接口参数：{ executeType: "update", where: { applicant, date }, status, approver }
+     * where 取**这一行的原始值**定位记录，status 是 1（通过）/ 2（驳回），
+     * approver 是当前登录用户 nickName。
      *
      * @param {Object} row 表格行
      * @param {String} status "1" | "2"
@@ -208,6 +221,7 @@ export default {
             applicant: row.applicant,
             date: row.date,
             status,
+            approver: this.nickName,
           })
             .then(() => {
               this.$modal.msgSuccess(`${action}成功`);

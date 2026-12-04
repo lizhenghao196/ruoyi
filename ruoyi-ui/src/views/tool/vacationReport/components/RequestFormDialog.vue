@@ -114,6 +114,15 @@
       </el-form-item>
     </el-form>
 
+    <!--
+      提交失败的详细原因：后端失败时 msg 常为空，真实原因放在 data 里
+      （如 "插入失败: (1062, Duplicate entry '2026-12-03-李正皓' for key 'idx_date_applicant')"）
+    -->
+    <div v-if="submitError" class="vr-form__error">
+      <div class="vr-form__error-title">报错了，原因如下：</div>
+      <div class="vr-form__error-body">{{ submitError }}</div>
+    </div>
+
     <span slot="footer" class="vr-dialog__footer">
       <el-button size="small" @click="visible = false">取消</el-button>
       <el-button
@@ -165,6 +174,8 @@ export default {
     return {
       visible: false,
       submitting: false,
+      // 提交失败的原因（展示在弹窗底部，空字符串表示不显示）
+      submitError: "",
 
       /**
        * 编辑态：该行的原始 { applicant, date }。
@@ -262,6 +273,7 @@ export default {
 
     resetForm() {
       this.origin = null;
+      this.submitError = "";
       this.form = {
         // 申请者默认是当前登录人，可改（代人报备的场景）
         applicant: this.nickName || "",
@@ -387,6 +399,7 @@ export default {
           return;
         }
         this.submitting = true;
+        this.submitError = "";
         const form = {
           applicant: this.form.applicant,
           date: this.form.date,
@@ -403,19 +416,44 @@ export default {
 
         task
           .then(() => {
+            this.submitError = "";
             this.$modal.msgSuccess(this.isEdit ? "修改成功" : "报备提交成功");
             this.visible = false;
             this.$emit("success");
           })
           .catch((err) => {
-            this.$modal.msgError(
-              (err && err.message) || (this.isEdit ? "修改失败" : "报备提交失败")
+            // 不再弹 toast（拦截器已经弹过），统一展示在弹窗底部，把后端 data 的原因露出来
+            this.submitError = this.describeError(
+              err,
+              this.isEdit ? "修改失败" : "报备提交失败"
             );
           })
           .finally(() => {
             this.submitting = false;
           });
       });
+    },
+
+    /**
+     * 从错误对象里取出「给人看的」原因。
+     *
+     * 优先级：payload.data（后端把真实原因放这里，msg 常为空）
+     *        → err.message（拦截器拼的提示）
+     *        → fallback（兜底文案）
+     *
+     * ⚠️ 拦截器在非成功码分支可能 reject 字符串（如 'error'），那种情况
+     *    取不到 message，直接落到 fallback。
+     */
+    describeError(err, fallback) {
+      const payload = err && err.payload;
+      const data = payload && payload.data;
+      if (data !== undefined && data !== null && data !== "") {
+        return typeof data === "string" ? data : JSON.stringify(data, null, 2);
+      }
+      if (err && err.message) {
+        return err.message;
+      }
+      return fallback;
     },
 
     handleClosed() {
@@ -447,6 +485,33 @@ export default {
   ::v-deep .el-form-item__label {
     font-size: 13px;
     color: #5a6474;
+  }
+
+  /* 提交失败提示：贴底展示后端 data 里的原始原因 */
+  &__error {
+    margin: 0 0 14px;
+    padding: 10px 12px;
+    background: #fef3f2;
+    border: 1px solid #fbd5d1;
+    border-radius: 6px;
+  }
+
+  &__error-title {
+    margin-bottom: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #d93a45;
+  }
+
+  &__error-body {
+    max-height: 132px;
+    overflow-y: auto;
+    font-family: Consolas, Monaco, "Courier New", monospace;
+    font-size: 12px;
+    line-height: 1.6;
+    color: #a12c35;
+    white-space: pre-wrap;
+    word-break: break-all;
   }
 }
 </style>

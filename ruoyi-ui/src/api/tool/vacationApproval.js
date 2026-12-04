@@ -168,18 +168,20 @@ export function getPendingList() {
  * body: {
  *   executeType: "update",
  *   where: { applicant: "张三", date: "2026-12-01" },   // ⚠️ 对象，不是字符串
- *   status: "1" | "2"                                   // 1=通过 2=驳回
+ *   status: "1" | "2",                                  // 1=通过 2=驳回
+ *   approver: "李正皓"                                  // 当前登录用户 nickName
  * }
  *
- * `where` 用**这一行的原始值**定位记录；`status` 才是「改成什么」。
+ * `where` 用**这一行的原始值**定位记录；`status` 是结果；`approver` 是审批人。
  *
  * @param {Object} p
  * @param {String} p.applicant 该行申请者
  * @param {String} p.date      该行休假日期
  * @param {String} p.status    APPROVE_STATUS.PASSED | REJECTED
+ * @param {String} p.approver  当前登录用户 nickName（审批人）
  * @returns {Promise<Object>}
  */
-export function approveRequest({ applicant, date, status }) {
+export function approveRequest({ applicant, date, status, approver }) {
   if (
     String(status) !== APPROVE_STATUS.PASSED &&
     String(status) !== APPROVE_STATUS.REJECTED
@@ -190,6 +192,7 @@ export function approveRequest({ applicant, date, status }) {
     executeType: "update",
     where: { applicant, date },
     status: String(status),
+    approver: approver || "",
   };
   if (USE_MOCK) {
     return mockApi("approveRequest", data);

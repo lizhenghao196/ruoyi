@@ -245,7 +245,8 @@ export function approveRequest(data) {
     return Promise.reject(new Error("该记录已审批过，请刷新列表"));
   }
   row.status = String(data.status);
-  row.approver = "李正皓"; // mock 用固定审批人占位，真实接口由后端填
+  // 审批人 = 前端传的当前登录人 nickName（真实接口也是这个字段）
+  row.approver = data.approver || "";
   row.update_time = nowStr();
   return ok({});
 }

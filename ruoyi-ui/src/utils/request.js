@@ -72,6 +72,22 @@ service.interceptors.request.use(config => {
   Promise.reject(error)
 })
 
+/**
+ * 把接口的原始信封挂到错误对象上。
+ *
+ * 背景：后端（配置中心那套 utils_base）失败时经常是
+ *   { code: "0001", data: "插入失败: (1062, Duplicate entry ...)", msg: "" }
+ * —— 真正的原因在 `data` 里，`msg` 是空的。而原来的拦截器只 reject 一个字符串
+ * 'error'，调用处连 err.message 都拿不到，只能显示"操作失败"这种废话。
+ *
+ * ⚠️ 只往 Error 上挂属性，不改变 reject 的语义（仍然是 rejected Promise）。
+ */
+function withPayload(err, payload) {
+  err.code = payload && payload.code
+  err.payload = payload
+  return err
+}
+
 // 响应拦截器
 service.interceptors.response.use(res => {
   // 未设置状态码则默认成功状态
@@ -79,8 +95,9 @@ service.interceptors.response.use(res => {
   // 成功码白名单：若依自身是 200，配置中心（系统画像的组件配套操作等）返回字符串 '0000'，
   // 两者都算成功。注意是**字符串** '0000'，用 == 或转数字都会把 '0000' 变成 0，这里按原值比对
   const SUCCESS_CODES = [200, '200', '0000']
-  // 获取错误信息
-  const msg = errorCode[code] || res.data.msg || errorCode['default']
+  // 获取错误信息：errorCode 表 → msg → data（后端常把真实原因放在字符串 data 里）→ 兜底
+  const dataTip = typeof res.data.data === 'string' ? res.data.data : ''
+  const msg = errorCode[code] || res.data.msg || dataTip || errorCode['default']
   // 二进制数据则直接返回
   if (res.request.responseType === 'blob' || res.request.responseType === 'arraybuffer') {
     return res.data
@@ -100,13 +117,13 @@ service.interceptors.response.use(res => {
     return Promise.reject('无效的会话，或者会话已过期，请重新登录。')
   } else if (code === 500) {
     Message({ message: msg, type: 'error' })
-    return Promise.reject(new Error(msg))
+    return Promise.reject(withPayload(new Error(msg), res.data))
   } else if (code === 601) {
     Message({ message: msg, type: 'warning' })
     return Promise.reject('error')
   } else if (SUCCESS_CODES.indexOf(code) < 0) {
     Notification.error({ title: msg })
-    return Promise.reject('error')
+    return Promise.reject(withPayload(new Error(msg || '请求失败'), res.data))
   } else {
     return res.data
   }

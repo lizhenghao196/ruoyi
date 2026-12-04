@@ -7,6 +7,7 @@
 - **mock/真实开关**：函数体 = 真实接口 + `if(USE_MOCK) return mockApi('x',参数)`，mock 在 `_mock*.js`（动态 `import()`）。
   - **新写法（2026-12-03 用户明确要求）**：`let USE_MOCK` **直接写在接口 js 顶部**（如 `vacationReport.js`），**不要再建 `_mockFlag*.js`**。⚠️ 必须同时把该文件绝对路径加进 `vue.config.js` 的 `INLINE_FLAG_FILES` 白名单（否则 1 字节的改动会被 webpack 读缓存吃掉，见「启动/运行」那条）。
   - 老写法 `_mockFlag*.js` 仍存在于 `_mockFlag.js`(execPage) / `_mockFlagSimple.js` / `_mockFlagAbnormalIssue.js`，**改 `execPlan.js` 必跑 `test_mock_switch.mjs`**。
+- ⚠️ **失败原因在 `data` 里，不在 `msg`**（2026-12-03）：utils_base 失败返回 `{code:"0001", data:"插入失败: (1062, Duplicate entry ...)", msg:""}`。`utils/request.js` 已改造：① 非成功码的提示 `msg` 优先取**字符串 data**（原来只显示「系统未知错误」）；② 非成功码/500 分支 reject 的 Error 上挂了 `err.payload`（整个信封）和 `err.code`，调用处用 `err.payload.data` 取原始原因。**别只写 `catch(err => err.message)` 就当拿到原因了**（原实现 reject 的是字符串 `'error'`，连 message 都没有）。
 - ⚠️ **`code: 0` 能过拦截器是巧合**（`utils/request.js` 用 `res.data.code || 200`）；配置中心成功码是字符串 `'0000'`（`SUCCESS_CODES = [200,'200','0000']`）⇒ **别写 `code === 200`**。
 - ⚠️ **取载荷一律走 `pickPayload(res)`**：`data` 非 undefined/null 就用它（`[]`/`''`/`0`/`false` 都算有值，别用 `||`），否则退 `rows`；页面里**不许出现裸 `res.data`/`res.rows`**。
 - ⚠️ **`mapState(["nickName"])` 取不到值**（2026-12-02）：store 模块**没开 namespaced**，user state 挂在 `state.user` 下 ⇒ 必须写 `...mapState({ nickName: state => state.user.nickName })`。写成数组形式是 `undefined`，零报错、列表按空名查。
@@ -86,12 +87,13 @@
 - 两个接口都是 **POST + JSON body**、一个地址干多件事：`/proxy/utils_base/valication/execute`（`executeType: select|insert`）、`/getData`（`dataType: applicant|timeList|typeList|substitute`）。成功码 `'0000'`。
 - 列表 = **同一接口调两次**（`{applicant:nickName}` / `{filler:nickName}`）`Promise.all` 合并，**按 id 去重**（无 id 用 applicant+date+timeList+typeList 兜底），按日期倒序。
 - 提交固定 `status:"0"`、`approver:""`、`filler = nickName`（弹窗不展示）。**`getMyRequestList` 真实分支返回数组** ⇒ mock 也必须返回数组（别再包 `{code,data}`，否则页面空表）。
+- ⚠️ **提交失败的原始原因展示在弹窗底部**（2026-12-03）：`RequestFormDialog` 的 `submitError` + `describeError(err)`，优先 `err.payload.data`（后端把原因放 data，msg 为空），其次 `err.message`。失败时**弹窗不关闭**、不再弹 toast（拦截器已弹）。
 - ⚠️ **代班同事必传两个字段**：`executeDate`（休假日期）+ `applicant`（**申请者下拉的值**，2026-12-03 二次修正：不是登录人 nickName）。**日期或申请者任一变化**都要走 `resetSubstitutes()`（清空已选 + 清校验 + 重调），用 `substituteSeq` 丢弃乱序返回。mock 按周末/工作日给不同候选；mock 不按 applicant 过滤。
 - 校验脚本 `Temp/vr_verify.mjs`（98 条）+ 浏览器 `vr_shot.mjs` / `vr_flow.mjs`。
 
 ## 休假审批（vacationApproval，2026-12-03 新建）
 - 文件：`views/tool/vacationApproval/{index.vue,components/HistoryDialog.vue}` + `api/tool/vacationApproval.js` + `_mockVacationApproval.js`；菜单 `sql/vacationApproval_menu.sql`（2012，parent 2010 常用工具，已入库），路由 `/commonTool/vacationApproval`。**与 vacationReport 代码零共享**。
-- 接口全部复用 `/proxy/utils_base/valication/execute`：待审批 `{executeType:"select",status:"0"}`（**只请求一次**）；审批 `{executeType:"update",where:{applicant,date},status:"1"|"2"}`；历史 `Promise.all` 查 status=1 / 2 再聚合。
+- 接口全部复用 `/proxy/utils_base/valication/execute`：待审批 `{executeType:"select",status:"0"}`（**只请求一次**）；审批 `{executeType:"update",where:{applicant,date},status:"1"|"2",approver:nickName}`（2026-12-03 新增 approver）；历史 `Promise.all` 查 status=1 / 2 再聚合。
 - ⚠️ **`where` 两页统一传对象**（`{applicant, date}`），**绝不 `JSON.stringify`**（2026-12-03 用户纠正：之前 vacationReport 按文档示例写成序列化字符串是错的）。`buildWhere()` 仍保留但返回对象。
 - 历史弹窗 = `el-tabs`（通过/驳回，默认 `passed`），表格**无操作列**；列定义抽成 `COLUMNS` 数组，两个 pane 共用 `v-for` 渲染。
 - ⚠️ **Element 只给非激活 pane 设 `aria-hidden="true"`**，激活的那个属性是 `null` ⇒ 测试/选择器要用 `.el-tab-pane:not([aria-hidden="true"])`，写 `[aria-hidden="false"]` 会零命中。
