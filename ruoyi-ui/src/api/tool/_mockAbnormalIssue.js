@@ -22,6 +22,8 @@
 const NODES = [
   {
     nodeId: 550610,
+    nodeName: "PAY-ITSM-发布节点-01",
+    planId: 98858,
     atomId: 1310537,
     atomName: "集群状态验证(中间件)",
     atomStatus: "FAILED",
@@ -67,6 +69,8 @@ const NODES = [
   },
   {
     nodeId: 550611,
+    nodeName: "PAY-ITSM-发布节点-02",
+    planId: 98858,
     atomId: 1310538,
     atomName: "配置对比",
     atomStatus: "FAILED",
@@ -102,6 +106,8 @@ const NODES = [
   },
   {
     nodeId: 550612,
+    nodeName: "DASP-CHG-数据库节点-01",
+    planId: 98859,
     atomId: 1310540,
     atomName: "数据库脚本执行",
     atomStatus: "FAILED",
@@ -279,10 +285,14 @@ function buildAtom(node) {
  * 支持 date / confirm_status 过滤与 page / per_page 分页，返回结构与真实接口一致。
  */
 export function getIssueList({ date, page = 1, per_page = 20, confirm_status } = {}) {
-  let list = ISSUES.map((it) =>
-    Object.assign(copy(it), {
+  let list = ISSUES.map((it) => {
+    const node = findNode(it.aai_instance_node_id) || {};
+    return Object.assign(copy(it), {
       arip_exec_date: date,
-      arip_exec_plan_name: (findNode(it.aai_instance_node_id) || {}).planName,
+      arip_exec_plan_name: node.planName,
+      // 列表新增的两个字段（真实接口同样返回）：节点名称 + 执行计划 id
+      ani_instance_node_name: node.nodeName,
+      arip_exec_plan_id: node.planId,
       aai_workflow_instance_id: 64082,
       aait_issue_related_order: null,
       create_by: "release_issue_review",
@@ -290,8 +300,8 @@ export function getIssueList({ date, page = 1, per_page = 20, confirm_status } =
       update_by: "issue_annotate",
       update_time: "2026-12-01 10:46:37",
       remark: "",
-    })
-  );
+    });
+  });
   if (confirm_status) {
     list = list.filter((it) => it.aait_issue_confirm_status === confirm_status);
   }
@@ -359,30 +369,78 @@ export function getUniqueInfo({ aelInstanceAtomId, aelFunctionName } = {}) {
       },
     ],
   };
-  const executeResult = {
-    pre_content: { max_conn: 500, timeout: 600, retry: 3 },
-    post_content: {
-      executeResultFlag: "Y",
-      getresult: [
-        {
-          cmd: `select host,status from cluster_node where func='${aelFunctionName}'`,
-          idc: "BJ-08",
-          ret_execute: "SUCCESS",
-          sqlCmd: "select",
-          uuid: "mock-0001",
-          getresult: {
-            total: 3,
-            rowList: [
-              ["HOST", "STATUS", "READY"],
-              ["10.2.1.11", "UP", "Y"],
-              ["10.2.1.12", "DOWN", "N"],
-              ["10.2.1.13", "UP", "Y"],
-            ],
-          },
-        },
-      ],
-    },
+  /**
+   * aelAtomExecuteResult 的结构（与真实接口一致，**不是** pre_content/post_content）：
+   *   { timestamp, pre: { timestamp, content }, post: { timestamp, content } }
+   * 页面按 Object.keys(pre/post) 判断形态：
+   *   pre + post 都有 → 变化比对 + 左右两栏日志
+   *   只有 post       → 执行结果（execResultFlag==='Y' 走 tab 表格，否则 JSON）+ 执行日志
+   * 这里按函数名造出两种形态，方便把两条分支都点出来看看。
+   */
+  const name = String(aelFunctionName || "");
+
+  // 预采集 / 执行后的配置（分支①：两边都是配置对象，diff 才有意义）
+  const preConfig = {
+    max_conn: 500,
+    timeout: 600,
+    retry: 3,
+    module: "PAY-ITSM",
+    idc: "BJ-08",
   };
+  const postConfig = {
+    max_conn: 200,
+    timeout: 600,
+    retry: 3,
+    module: "PAY-ITSM",
+    idc: "BJ-08",
+  };
+
+  // 表格形态的执行结果（execResultFlag === 'Y'）
+  const tableContent = {
+    execResultFlag: "Y",
+    getresult: [
+      {
+        cmd: `select host,status from cluster_node where func='${name}'`,
+        idc: "BJ-08",
+        ret_execute: "SUCCESS",
+        sqlCmd: "select",
+        uuid: "mock-0001",
+        getresult: {
+          total: 3,
+          rowList: [
+            ["HOST", "STATUS", "READY"],
+            ["10.2.1.11", "UP", "Y"],
+            ["10.2.1.12", "DOWN", "N"],
+            ["10.2.1.13", "UP", "Y"],
+          ],
+        },
+      },
+    ],
+  };
+
+  // 纯 JSON 形态的执行结果
+  const jsonContent = {
+    execResultFlag: "N",
+    summary: "返回码 1：cluster not ready (3/5)",
+    detail: { host: "10.2.1.12", status: "DOWN", retry: 2 },
+  };
+
+  const executeResult = /sql|diff/.test(name)
+    ? {
+        // 只有执行结果（pre 为空对象）
+        timestamp: minutesAgo(45),
+        pre: {},
+        post: {
+          timestamp: minutesAgo(45),
+          content: /diff/.test(name) ? tableContent : jsonContent,
+        },
+      }
+    : {
+        // 预采集 + 执行结果都有
+        timestamp: minutesAgo(45),
+        pre: { timestamp: minutesAgo(52), content: preConfig },
+        post: { timestamp: minutesAgo(45), content: postConfig },
+      };
   const hisResult = {
     post: [
       {

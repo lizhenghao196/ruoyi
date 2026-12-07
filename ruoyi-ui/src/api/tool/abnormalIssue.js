@@ -1,5 +1,6 @@
 import request from "@/utils/request";
-import { USE_MOCK } from "./_mockFlagAbnormalIssue";
+// import { USE_MOCK } from "./_mockFlagAbnormalIssue";
+let USE_MOCK = true; // 默认 true，方便看效果。改成 false 就走真实接口。
 
 /**
  * 异常问题（系统工具 > 异常问题）接口
@@ -137,7 +138,11 @@ export function getIssueList({ date, page, per_page, confirm_status } = {}) {
   const params = { date, page, per_page };
   // 状态是「可选过滤」：空串表示不过滤，此时**不传这个参数**
   // （传空串后端会按「状态 = ''」去匹配，一条都查不出来）
-  if (confirm_status !== undefined && confirm_status !== null && confirm_status !== "") {
+  if (
+    confirm_status !== undefined &&
+    confirm_status !== null &&
+    confirm_status !== ""
+  ) {
     params.confirm_status = confirm_status;
   }
   return request({
@@ -239,10 +244,14 @@ export function queryAotmOfNode({ aniInstanceNodeId }) {
  *   ⚠️ 三个字段都是**字符串化 JSON**，前端拿到后要 JSON.parse 再给模板用。
  *   data 为空 / 缺失时，前端按 flag 提示「暂无最新结果 / 暂无历史结果 / 暂无日志」。
  *
- *   aelAtomExecuteResult.post_content 里：
- *     executeResultFlag  'Y' 才展示执行结果表格
- *     getresult          执行结果原始数据（数组，每项 { cmd, getresult:{rowList,total}, idc, ... }），
- *                        交给组件的 aggregateByCmd 按 cmd 分组
+ *   aelAtomExecuteResult 解析后是对象：
+ *     { timestamp, pre: { timestamp, content }, post: { timestamp, content } }
+ *     ⚠️ 是 `pre` / `post` 两个**对象**，**不是** pre_content / post_content 那种平铺字段；
+ *        页面靠 Object.keys(pre/post) 判断「这段有没有」，所以缺字段必须补 {}。
+ *     post.content.execResultFlag === 'Y' 时 post.content.getresult 是执行结果原始数据
+ *     （数组，每项 { cmd, getresult:{rowList,total}, idc, ... }），交给 aggregateByCmd 按 cmd 分组；
+ *     否则整段 post.content 直接 JSON 预览。
+ *   aelMessage 解析后是 { pre: [{timestamp, content}], post: [...] }，content 是 HTML 片段。
  */
 export function getUniqueInfo(data) {
   if (USE_MOCK) {

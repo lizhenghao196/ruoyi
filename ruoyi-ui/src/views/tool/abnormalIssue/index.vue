@@ -104,7 +104,13 @@
         </template>
       </el-table-column>
 
-      <!-- 列顺序照接口文档的「列表记录明细展示字段」 -->
+      <!--
+        列顺序（用户 2026-12-04 要求）：
+          原子名称 → 节点名称 → 函数名称 → 异常现象 → 分析状态 → 问题说明 → 操作
+        ⚠️ 「原子id」「节点id」两列已按用户要求删除（数据仍用于展开行匹配，只是不展示）。
+        ⚠️ 「函数状态」列改名为「异常现象」，并挪到「函数名称」后面（字段仍是 aait_issue_type）。
+        ⚠️ 「问题状态」列标题改为「分析状态」（字段仍是 aait_issue_confirm_status）。
+      -->
       <el-table-column
         label="原子名称"
         prop="aai_atom_name"
@@ -112,6 +118,19 @@
         min-width="170"
         show-overflow-tooltip
       />
+
+      <!-- 节点名称：后端不返回该字段时展示「—」（别渲染成空白单元格） -->
+      <el-table-column
+        label="节点名称"
+        prop="ani_instance_node_name"
+        align="center"
+        min-width="170"
+        show-overflow-tooltip
+      >
+        <template slot-scope="scope">
+          <span class="ai__node">{{ nodeNameOf(scope.row) }}</span>
+        </template>
+      </el-table-column>
 
       <el-table-column
         label="函数名称"
@@ -121,19 +140,15 @@
         show-overflow-tooltip
       />
 
-      <el-table-column label="原子id" align="center" width="120">
-        <template slot-scope="scope">
-          <span class="ai__id">{{ scope.row.aai_instance_atom_id }}</span>
-        </template>
-      </el-table-column>
+      <el-table-column
+        label="异常现象"
+        prop="aait_issue_type"
+        align="center"
+        min-width="150"
+        show-overflow-tooltip
+      />
 
-      <el-table-column label="节点id" align="center" width="110">
-        <template slot-scope="scope">
-          <span class="ai__id">{{ scope.row.aai_instance_node_id }}</span>
-        </template>
-      </el-table-column>
-
-      <el-table-column label="问题状态" align="center" width="110">
+      <el-table-column label="分析状态" align="center" width="110">
         <template slot-scope="scope">
           <dict-tag
             :options="statusOptions"
@@ -156,16 +171,12 @@
         </template>
       </el-table-column>
 
-      <el-table-column
-        label="函数状态"
-        prop="aait_issue_type"
-        align="center"
-        width="130"
-        show-overflow-tooltip
-      />
-
-      <el-table-column label="操作" align="center" width="90">
+      <!-- 操作：查看执行（新 tab 打开执行页）+ 标注 -->
+      <el-table-column label="操作" align="center" width="150">
         <template slot-scope="scope">
+          <el-button type="text" size="mini" @click="openExecute(scope.row)"
+            >查看执行</el-button
+          >
           <el-button type="text" size="mini" @click="openAnnotate(scope.row)"
             >标注</el-button
           >
@@ -227,6 +238,14 @@ import IssueExpandPanel from "./components/IssueExpandPanel";
 
 /** 问题状态字典类型（与 sql/abnormalIssue_dict.sql 里的一致） */
 const ISSUE_STATUS_DICT_TYPE = "abnormal_issue_status";
+
+/**
+ * 「查看执行」跳转的执行页面地址前缀（新 tab 打开）。
+ * 末尾直接拼 `arip_exec_plan_id`，例如
+ *   http://10.8.64.107/execute?aripExecPlanId=98858
+ * ⚠️ 换环境只改这一个常量，别散落到方法里。
+ */
+const EXEC_VIEW_URL = "http://10.8.64.107/execute?aripExecPlanId=";
 
 /**
  * 问题状态的默认值（用户要求默认选中「已确认」）。
@@ -549,6 +568,25 @@ export default {
 
     /* ------------------------------ 标注 ------------------------------ */
 
+    /** 节点名称：后端没返回该字段（或为空）时展示「—」 */
+    nodeNameOf(row) {
+      const v = row && row.ani_instance_node_name;
+      return v === undefined || v === null || v === "" ? "—" : v;
+    },
+
+    /**
+     * 查看执行：按 `arip_exec_plan_id` 拼执行页地址，新 tab 打开。
+     * 判空不能用 `||`（id 可能是数字 0，虽然实际不会），用显式的 undefined/null/""。
+     */
+    openExecute(row) {
+      const id = row && row.arip_exec_plan_id;
+      if (id === undefined || id === null || id === "") {
+        this.$message.warning("该问题没有关联的执行计划 id");
+        return;
+      }
+      window.open(EXEC_VIEW_URL + encodeURIComponent(id), "_blank");
+    },
+
     openAnnotate(row) {
       this.currentIssue = row;
       this.annotateVisible = true;
@@ -586,13 +624,11 @@ export default {
     margin-left: 4px;
   }
 
-  &__id {
-    font-family: Menlo, Consolas, monospace;
-    font-size: 11.5px;
-    color: #5b6b82;
+  &__cause {
+    color: #3d4a5c;
   }
 
-  &__cause {
+  &__node {
     color: #3d4a5c;
   }
 
