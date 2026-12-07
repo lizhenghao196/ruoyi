@@ -42,7 +42,8 @@ const port = process.env.port || process.env.npm_config_port || 80 // 端口
  */
 const INLINE_FLAG_FILES = new Set([
   path.join(__dirname, 'src/api/tool/vacationReport.js'),
-  path.join(__dirname, 'src/api/tool/vacationApproval.js')
+  path.join(__dirname, 'src/api/tool/vacationApproval.js'),
+  path.join(__dirname, 'src/api/tool/alarmAnalysis.js')
 ])
 
 class ForceRebuildMockFlagPlugin {

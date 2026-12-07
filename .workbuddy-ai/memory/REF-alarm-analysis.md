@@ -100,18 +100,44 @@ AI处置量 AI处置率 AI关闭 AI关单率 人工关闭 人工关单率 自动
 - **`teamName` 相反，始终带上**：下拉框默认值（现在是「全量」，见下）本身就是有效语义。
   默认值直接写死字符串（= 字典里对应项的 label，label 与 value 相同）。
 
-## 组别字典 `dict_system_group`（2026-09-21 建，2026-10-15 换默认项）
+## 组别字典 `dict_system_group`（2026-09-21 建，2026-10-15 换默认项，2026-12-07 补全 10 项）
 
 - SQL：`sql/dict_system_group.sql`（照 `release_execute_status_dict.sql` 的写法，delete + insert，可重复执行）。
-- 三项：**不限定组别** / **全量** / **基础平台域**。
+- **10 项**（2026-12-07 按用户给的字典管理截图补全）：不限定组别 / **全量**（默认）/ 应用SRE（交易）域 /
+  应用SRE（外围）域 / 基础平台域 / 大数据域 / 数据库域 / 网络域 / 安全域 / 机房域。
 - ⚠️ **dict_label 与 dict_value 完全相同**（都是中文）—— 前端 el-select 绑的就是中文，
   `teamName` 的默认值才能和字典项对上。**别把 value 改成拼音/英文码。**
 - 页面：`dicts: ['dict_system_group']`，el-select 放在系统 ID 输入框**后面**（`.aa-bar__team`，150px）。
+  「查看图表」弹窗里也有一个（`.ac-bar__team`，180px，要放得下「应用SRE（交易）域」10 个字）。
 - ⚠️ **默认项 2026-10-15 从「不限定组别」改成「全量」**：`index.vue` 里 `teamName: '全量'` 是**硬编码**
   （页面不读 `is_default`）；SQL 里 `is_default='Y'` 也挪到「全量」了，但 **dict_sort 顺序没动**
-  （「不限定组别」仍是第一项）。SQL 未重跑时 DB 里还是旧值，不影响页面。
-- ⚠️ 截至 2026-09-21 收尾，数据库里**可能还没有这个字典**（`/dev-api/system/dict/data/type/dict_system_group`
-  曾返回 `{"code":200,"rows":[]}`）→ 下拉框展开是空的，等用户执行 SQL。**2026-10-15 未复核。**
+  （「不限定组别」仍是第一项）。
+- ✅ **2026-12-07 复核：本地 DB 里原本是 0 条**（接口返回 `{"code":200,"rows":[]}`），
+  已用系统自己的字典接口（`POST /system/dict/type` + `/system/dict/data`，admin 登录态）写入
+  dictName=`组别字典` + 上面 10 条，复查接口 count=10。换环境执行 `sql/dict_system_group.sql` 即可。
+
+## 「查看图表」弹窗（2026-12-07 新增）
+
+- 入口：工具栏**「一键收起」后面**的 `查看图表` 按钮（`.aa-bar__chart`，不随查询状态显示/隐藏）。
+  注意它排在条件按钮 `一键收起`（`v-if="searched && hasData"`）之后 ⇒ 没查询时它会往左贴到「查询」旁边，这是预期的。
+- 组件：`components/ChartDialog.vue`；数据层纯函数 `chart.js`（**不 import Vue/echarts**，可 node 断言）。
+- 接口：`GET /proxy/event_ai_repot/api/ai/report`，参数 **`start_date` / `end_date` / `team_name`（下划线）**，
+  与主列表的驼峰 `teamName` 不是一套。baseURL 是 `/`（同休假两页，本地 dev 只代理 `/dev-api` ⇒ 真实模式本地打不到）。
+- 开关：`api/tool/alarmAnalysis.js` 顶部 `let USE_MOCK`（**只管图表接口**；`getAlarmAnalysis` 仍是写死 mock）。
+  已加进 `vue.config.js` 的 `INLINE_FLAG_FILES`。mock 在 `api/tool/_mockAlarmChart.js`。
+- ⚠️ **成功码是数字 0**（`{code:0,message:'success',data:[...]}`），靠 `res.data.code || 200` 才过拦截器，别写 `code === 200`。
+- ⚠️ **`statistics_date` 是 RFC 1123**（`"Mon, 23 Nov 2026 00:00:00 GMT"`），`chart.js: normalizeDate` 里**直接抽日月年**，
+  不走 `new Date()`（GMT 零点换算到 +08:00 只是碰巧同一天，换时区就前移）。mock **故意**也返回 RFC 字符串。
+- 双轴：左轴（实线）= `total_alerts` / `ai_dealt_count` / `ai_closed_count`；右轴（虚线，0~100%）= `ai_dealt_rate` / `ai_closed_rate`。
+  ⚠️ 百分比是**字符串**（`"56.53"`），必须 `toNumber`；缺值给 `null` **不是 0**（0 会画成「那天真的一条没关」）。
+  曲线定义唯一来源 `chart.js` 的 `SERIES_DEFS`。
+- 默认条件：日期**前七天**（今天-6 ~ 今天，`defaultRange()`）、组别「全量」；**打开弹窗即查询一次**（watch visible）。
+- ⚠️ **`team_name` 映射**：`全量` / `不限定组别` → **空串**（按用户给的接口示例 `team_name:''`），其余传字典标签。
+  只有 `chart.js: toTeamName` 一处，后端要改口径只动这里。
+- ⚠️ 弹窗里有 `el-date-picker` ⇒ `:close-on-press-escape="false"` + `:close-on-click-modal="false"`（否则 Esc 连弹窗一起关）。
+- ⚠️ **echarts 初始化必须在 `@opened` 之后**（过渡没结束容器宽度是 0），且 `setOption(option, true)`（notMerge），
+  否则换条件后旧曲线残留；关闭时 `dispose`。
+
 
 ## ⚠️ 同一层级一律「按条数降序」（2026-10-15）
 

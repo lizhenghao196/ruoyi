@@ -37,6 +37,7 @@
 - 列 `alertKey / summary / misinfoReason / alertReasonDesc / AgentTrace / output / more`；⚠️ `misinfoReason` 的 i 是小写。**按钮文字 2026-10-15 对调过**：output=「查看简报」、more=「告警详情」（只换文字，弹窗标题仍叫「告警详情」，刻意不一致）。
 - 两个外链（新 tab，常量在 `AlarmTable.vue` 顶部）：`alertKey` → `http://alt.eprod-kzx1.cncb/#/jiraAlertInfo?alertKey=<值>`；more → `http://10.2.64.23/gdb_screen/#/agentInfo?activeRunId=<runId>`。判空别用 `||`（`runId: 0`）。
 - 组别下拉走字典 `dict_system_group`，`form.teamName` 默认**「全量」**且**始终进参数**；日期默认当天-当天。**同一层级一律按条数降序**（二级「告警源」chip 没排）。
+- **「查看图表」弹窗**（2026-12-07）：`components/ChartDialog.vue` + 纯函数 `chart.js`；接口 `/proxy/event_ai_repot/api/ai/report` 用**下划线**参数 `start_date/end_date/team_name`，开关 `USE_MOCK` 在 `alarmAnalysis.js`。⚠️ 成功码是数字 **0**；`statistics_date` 是 RFC1123 要抽日月年；率是**字符串**、缺值给 `null`；`全量`→`team_name:''`。
 - ⚠️ 表格高度：AI处置 传 `fixed-height`（固定 420）；P3/人工关单/自动化关单 不传（`max-height=420`），高度值**必须写成模板字面量**。概览区「告警总量」已删，只剩「重复性分析」（`v-if="duplicateGroupCount > 0"`）。
 - 细节 → `REF-alarm-analysis.md`。
 

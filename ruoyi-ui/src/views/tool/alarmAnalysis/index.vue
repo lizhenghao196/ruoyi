@@ -59,6 +59,16 @@
           <i :class="allCollapsed ? 'el-icon-arrow-down' : 'el-icon-arrow-up'" />
           {{ allCollapsed ? '一键展开' : '一键收起' }}
         </el-button>
+
+        <!-- 查看图表：按天看告警量 / AI 处置情况（独立弹窗，不依赖当前列表是否已查询） -->
+        <el-button
+          plain
+          icon="el-icon-data-line"
+          class="aa-bar__chart"
+          @click="chartVisible = true"
+        >
+          查看图表
+        </el-button>
       </div>
 
       <!-- 查询成功后的概览（2026-10-16 起不再展示「告警总量」，只剩重复性分析） -->
@@ -145,6 +155,9 @@
 
     <!-- 字段查看弹窗：使用到的智能体 / 告警报告 / 更多字段 -->
     <field-dialog :visible.sync="fieldVisible" :type="fieldType" :item="fieldItem" />
+
+    <!-- 查看图表：按天统计曲线（日期范围 + 组别，打开即查询） -->
+    <chart-dialog :visible.sync="chartVisible" />
   </div>
 </template>
 
@@ -157,6 +170,7 @@ import AlarmTable from './components/AlarmTable'
 import NestedGroups from './components/NestedGroups'
 import DuplicateTable from './components/DuplicateTable'
 import FieldDialog from './components/FieldDialog'
+import ChartDialog from './components/ChartDialog'
 
 const pad = (n) => String(n).padStart(2, '0')
 const fmtDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
@@ -176,7 +190,8 @@ export default {
     AlarmTable,
     NestedGroups,
     DuplicateTable,
-    FieldDialog
+    FieldDialog,
+    ChartDialog
   },
   data() {
     return {
@@ -199,7 +214,9 @@ export default {
       lastParams: null, // 最近一次查询参数
       fieldVisible: false,
       fieldType: 'more',
-      fieldItem: {}
+      fieldItem: {},
+      // 查看图表弹窗（条件与主页面互不影响：默认前七天 + 全量）
+      chartVisible: false
     }
   },
   computed: {

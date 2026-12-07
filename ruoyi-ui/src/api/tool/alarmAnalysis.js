@@ -1,4 +1,38 @@
+import request from '@/utils/request'
 import { analyzeRes } from '../../../mockData/res'
+
+/**
+ * 演示 / 真实接口开关 —— **就放在本文件，不另建 _mockFlag*.js**
+ * ==========================================================================
+ *   true  → 「查看图表」走 ./_mockAlarmChart.js 的假数据
+ *   false → 走真实接口 GET /proxy/event_ai_repot/api/ai/report
+ *
+ * ⚠️ 当前后端**还没有**这个路由（用户 2026-12-07：接口先 mock），
+ *    所以先置 true；后端上线后改这一行即可，页面不用动。
+ * ⚠️ 本文件已登记到 vue.config.js 的 ForceRebuildMockFlagPlugin 白名单
+ *    （INLINE_FLAG_FILES），否则 true/false 只差 1 个字节的改动会被 webpack 读缓存吃掉。
+ *
+ * 注意：本开关**只管「查看图表」**。上面的 getAlarmAnalysis（主列表）本来就是
+ * 写死的 mock（真实地址还没定，注释里留着占位），不受这里影响。
+ * ==========================================================================
+ */
+let USE_MOCK = true
+
+/** 图表接口地址（后端拼写就是 repot，别「顺手修正」成 report） */
+const REPORT_API_URL = '/proxy/event_ai_repot/api/ai/report'
+
+/**
+ * 图表接口的 baseURL —— 直接打**根路径**，不套 `/dev-api` 前缀。
+ * 最终地址 = /proxy/event_ai_repot/api/ai/report
+ * ⚠️ 本地 dev server 只代理 /dev-api，所以 USE_MOCK=false 时本地会打不到后端，
+ *    需要网关 / nginx 转发（与休假报备两页同一个坑）。
+ */
+const REPORT_BASE_URL = '/'
+
+/** 按需加载 mock 实现（USE_MOCK=false 时这一支不会执行，mock 文件也就不会被加载） */
+function mockApi(name, ...args) {
+  return import('./_mockAlarmChart').then((mod) => mod[name](...args))
+}
 
 /**
  * 告警分析接口
@@ -80,4 +114,39 @@ export function getAlarmAnalysis(params) {
   // })
 }
 
-export default { getAlarmAnalysis, pickPayload }
+/**
+ * 获取「查看图表」弹窗的按天统计数据
+ *
+ * GET /proxy/event_ai_repot/api/ai/report
+ * 参数：start_date / end_date（'yyyy-MM-dd'）、team_name（「全量」传空串，见 chart.js 的 toTeamName）
+ *
+ * 返回（实测响应）：
+ *   {
+ *     code: 0,                       // ⚠️ 数字 0，不是 200 / '0000'
+ *     message: 'success',
+ *     data: [ {
+ *       statistics_date: 'Mon, 23 Nov 2026 00:00:00 GMT',   // RFC 1123，页面上要转成 2026-11-23
+ *       team_name: '科室（汇总）',
+ *       total_alerts: 336,
+ *       ai_dealt_count: 329,  ai_dealt_rate: '97.92',       // ⚠️ 百分比是字符串
+ *       ai_closed_count: 186, ai_closed_rate: '56.53'
+ *     } ],
+ *     start_date, end_date, team_name, total
+ *   }
+ *
+ * @param {Object} params { start_date, end_date, team_name }
+ * @returns {Promise<{code, data, msg, message}>}
+ */
+export function getAlarmReport(params) {
+  if (USE_MOCK) {
+    return mockApi('getAlarmReport', params)
+  }
+  return request({
+    baseURL: REPORT_BASE_URL,
+    url: REPORT_API_URL,
+    method: 'get',
+    params
+  })
+}
+
+export default { getAlarmAnalysis, getAlarmReport, pickPayload }
