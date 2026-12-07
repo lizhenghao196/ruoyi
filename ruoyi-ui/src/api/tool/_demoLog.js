@@ -7,9 +7,10 @@
  *
  * 返回的三个字段都是**字符串化 JSON**（前端拿到后要 JSON.parse）：
  *   aelMessage                执行日志：{ pre: [...], post: [...] }，每项 { timestamp, content(HTML) }
- *   aelAtomExecuteResult      执行结果：{ pre, post, pre_content, post_content }
- *                             其中 post_content.executeResultFlag === 'Y' 才展示执行结果表格，
- *                             post_content.getresult 是 aggregateByCmd 的输入
+ *   aelAtomExecuteResult      执行结果：{ timestamp, pre: { timestamp, content }, post: { timestamp, content } }
+ *                             ⚠️ 是 pre / post 两个**对象**（不是 pre_content / post_content 平铺字段）；
+ *                             post.content.execResultFlag === 'Y' 才展示执行结果表格，
+ *                             post.content.getresult 是 aggregateByCmd 的输入
  *   aelAtomExecuteHisResult   历史结果：{ post: [{ timestamp, content(对象) }] }
  *
  * 接入真实接口后怎么删
@@ -124,27 +125,50 @@ export function buildUniqueInfo(atom, funcName) {
     post: buildMessages(atom, funcName, 'post')
   }
 
+  /**
+   * aelAtomExecuteResult 的结构（与真实接口一致，**不是** pre_content/post_content）：
+   *   { timestamp, pre: { timestamp, content }, post: { timestamp, content } }
+   * 页面按 Object.keys(pre/post) 判断形态：
+   *   pre + post 都有 → 变化比对 + 左右两栏日志
+   *   只有 post       → 执行结果（execResultFlag==='Y' 走 tab 表格，否则 JSON）+ 执行日志
+   * 这里用哈希分桶造出三种形态，方便把弹窗的几条分支都点出来看看：
+   *   bucket 0 → 只有 post，且 execResultFlag='Y'（表格）
+   *   bucket 1 → 只有 post，且 execResultFlag='N'（整段 JSON）
+   *   其它     → pre + post 都是配置对象（变化比对）
+   */
+  const bucket = fnv1a(seed) % 4
+  const idc = pick(['BJ-DB', 'BJ-NFX', 'HF'], seed)
+
+  const preConfig = {
+    atom: name,
+    func: funcName,
+    idc,
+    version: '1.0.0',
+    params: { timeout: 300, retry: 0 }
+  }
+  const postConfig = {
+    atom: name,
+    func: funcName,
+    idc,
+    version: '1.0.1',
+    params: { timeout: 600, retry: 2 }
+  }
+
+  const postContent =
+    bucket === 0
+      ? Object.assign({}, postConfig, { execResultFlag: 'Y', getresult: executeResult })
+      : bucket === 1
+        ? Object.assign({}, postConfig, { execResultFlag: 'N', getresult: executeResult })
+        : postConfig
+
   const aelAtomExecuteResult = {
-    pre: buildMessages(atom, funcName, 'pre'),
-    post: buildMessages(atom, funcName, 'post'),
-    // CodeDiff 的两侧内容
-    pre_content: {
-      atom: name,
-      func: funcName,
-      idc: pick(['BJ-DB', 'BJ-NFX', 'HF'], seed),
-      version: '1.0.0',
-      params: { timeout: 300, retry: 0 }
-    },
-    post_content: {
-      atom: name,
-      func: funcName,
-      idc: pick(['BJ-DB', 'BJ-NFX', 'HF'], seed),
-      version: '1.0.1',
-      params: { timeout: 600, retry: 2 },
-      // 'Y' 才展示执行结果表格；用哈希分桶，保证既有 Y 也有 N 的情况可看
-      executeResultFlag: fnv1a(seed) % 4 === 0 ? 'N' : 'Y',
-      getresult: executeResult
-    }
+    timestamp: ts(atom.aaiStartTime, 120),
+    // 只有 bucket >= 2 才有预采集结果（空对象表示「这段没有」）
+    pre:
+      bucket >= 2
+        ? { timestamp: ts(atom.aaiStartTime, 60), content: preConfig }
+        : {},
+    post: { timestamp: ts(atom.aaiStartTime, 120), content: postContent }
   }
 
   const aelAtomExecuteHisResult = {

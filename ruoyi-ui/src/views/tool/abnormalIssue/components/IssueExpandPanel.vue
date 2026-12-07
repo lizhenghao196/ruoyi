@@ -192,14 +192,15 @@
             <!--
               CodeDiff（vue-code-diff@1.2.0）认的 prop 只有
               oldString / newString / context / outputFormat / drawFileList /
-              renderNothingWhenEmpty / diffStyle / fileName / isShowNoChange / trim
+              renderNothingWhenEmpty / diffStyle / fileName / isShowNoChange
+              ⚠️ 参考实现里写的 `trim` **不是**它的 prop（当成普通 DOM 属性挂着，什么也不做），
+                 所以这里不传。
             -->
             <code-diff
               :old-string="diffOld"
               :new-string="diffNew"
               :context="100"
               output-format="side-by-side"
-              :trim="true"
               :is-show-no-change="true"
             ></code-diff>
           </div>

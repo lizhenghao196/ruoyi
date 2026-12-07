@@ -506,10 +506,13 @@ export function updateAtomStatus(data) {
  *   ⚠️ 三个字段都是**字符串化 JSON**，前端拿到后要 JSON.parse 再给模板用。
  *   data 为空 / 缺失时，前端按 flag 提示「暂无最新结果 / 暂无历史结果 / 暂无日志」。
  *
- *   aelAtomExecuteResult.post_content 里：
- *     executeResultFlag  'Y' 才展示执行结果表格
- *     getresult          执行结果原始数据（数组，每项 { cmd, getresult:{rowList,total}, idc, ... }），
- *                        交给组件的 aggregateByCmd 按 cmd 分组
+ *   aelAtomExecuteResult 解析后是对象：
+ *     { timestamp, pre: { timestamp, content }, post: { timestamp, content } }
+ *     ⚠️ 是 `pre` / `post` 两个**对象**，**不是** pre_content / post_content 平铺字段；
+ *        页面靠 Object.keys(pre/post) 判断「这段有没有」，所以缺字段必须补 {}。
+ *     post.content.execResultFlag === 'Y' 时 post.content.getresult 是执行结果原始数据
+ *     （数组，每项 { cmd, getresult:{rowList,total}, idc, ... }），交给 aggregateByCmd 按 cmd 分组；
+ *     否则整段 post.content 直接 JSON 预览。
  */
 export function getUniqueInfo(data) {
   if (USE_MOCK) {
