@@ -87,6 +87,8 @@ export default {
       },
       loading: false,
       model: { categories: [], series: [] },
+      // 最近一次真正发给接口的参数（排查「组别到底传了什么」时直接看它）
+      lastParams: null,
       // 弹窗动画结束后才允许画图：没展开时容器宽度是 0，echarts 会按 0 宽初始化
       opened: false,
       chart: null
@@ -126,6 +128,7 @@ export default {
     handleQuery() {
       if (this.loading) return Promise.resolve()
       const params = buildReportParams(this.form)
+      this.lastParams = params
       this.loading = true
       return getAlarmReport(params)
         .then((res) => {

@@ -255,18 +255,18 @@ export function defaultRange() {
 /**
  * 组别下拉值 → 接口的 `team_name`
  *
- * 「全量」「不限定组别」本身不构成过滤条件，按接口示例传**空串**
- * （实测请求就是 `team_name: ''`）；其余组别直接传字典标签。
+ * **原样传字典标签**（`全量` / `不限定组别` 也照传中文，不要转成空串）——
+ * 后端靠这几个字面量区分「全量」「不限定组别」，传空串它就分不清了。
+ * 只做 `trim`，不做任何映射。
  *
- * ⚠️ 只有这一处做映射 —— 后端如果要求「全量」原样传中文，改这里就行。
+ * ⚠️ 用户 2026-12-07 明确纠正过一次：早先按接口示例把「全量」传成 `''`，是错的。
  *
  * @param {String} label 字典 dict_system_group 的标签
  * @returns {String}
  */
 export function toTeamName(label) {
-  const text = String(label === undefined || label === null ? '' : label).trim()
-  if (text === '' || text === '全量' || text === '不限定组别') return ''
-  return text
+  if (label === undefined || label === null) return ''
+  return String(label).trim()
 }
 
 /**

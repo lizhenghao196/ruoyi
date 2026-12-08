@@ -118,7 +118,8 @@ export function getAlarmAnalysis(params) {
  * 获取「查看图表」弹窗的按天统计数据
  *
  * GET /proxy/event_ai_repot/api/ai/report
- * 参数：start_date / end_date（'yyyy-MM-dd'）、team_name（「全量」传空串，见 chart.js 的 toTeamName）
+ * 参数：start_date / end_date（'yyyy-MM-dd'）、team_name（**原样传字典标签**，
+ *       「全量」「不限定组别」也照传中文，见 chart.js 的 toTeamName）
  *
  * 返回（实测响应）：
  *   {

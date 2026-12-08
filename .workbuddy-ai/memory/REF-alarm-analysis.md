@@ -132,8 +132,9 @@ AI处置量 AI处置率 AI关闭 AI关单率 人工关闭 人工关单率 自动
   ⚠️ 百分比是**字符串**（`"56.53"`），必须 `toNumber`；缺值给 `null` **不是 0**（0 会画成「那天真的一条没关」）。
   曲线定义唯一来源 `chart.js` 的 `SERIES_DEFS`。
 - 默认条件：日期**前七天**（今天-6 ~ 今天，`defaultRange()`）、组别「全量」；**打开弹窗即查询一次**（watch visible）。
-- ⚠️ **`team_name` 映射**：`全量` / `不限定组别` → **空串**（按用户给的接口示例 `team_name:''`），其余传字典标签。
-  只有 `chart.js: toTeamName` 一处，后端要改口径只动这里。
+- ⚠️ **`team_name` 原样传字典标签**（`全量` / `不限定组别` 也照传中文）。2026-12-07 曾按接口示例
+  把这两个传成空串，**用户当场纠正：必须把文字传过去**，后端靠字面量区分。映射只有 `chart.js: toTeamName` 一处。
+- 组件里留了 `lastParams`（最近一次真正发出的参数），排查「组别到底传了什么」直接看它。
 - ⚠️ 弹窗里有 `el-date-picker` ⇒ `:close-on-press-escape="false"` + `:close-on-click-modal="false"`（否则 Esc 连弹窗一起关）。
 - ⚠️ **echarts 初始化必须在 `@opened` 之后**（过渡没结束容器宽度是 0），且 `setOption(option, true)`（notMerge），
   否则换条件后旧曲线残留；关闭时 `dispose`。
