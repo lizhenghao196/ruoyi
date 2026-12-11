@@ -116,7 +116,21 @@ AI处置量 AI处置率 AI关闭 AI关单率 人工关闭 人工关单率 自动
   已用系统自己的字典接口（`POST /system/dict/type` + `/system/dict/data`，admin 登录态）写入
   dictName=`组别字典` + 上面 10 条，复查接口 count=10。换环境执行 `sql/dict_system_group.sql` 即可。
 
-## 「查看图表」弹窗（2026-12-07 新增）
+## 主列表查询接口（2026-12-08 起走真实地址）
+
+- 地址 **`GET /monthly-report-api/osenv/cap/event/analyze`**，`baseURL: '/'`。
+  ⚠️ **绝不许拼 `/dev-api` 或 `/prod-api`**（用户明确要求；网关按这个前缀路由，多套一层就 404）。
+- 开关：`api/tool/alarmAnalysis.js` 顶部 **`USE_MOCK_ANALYZE`**（当前 `false` = 真实），
+  **与图表开关 `USE_MOCK` 是两个独立变量**，别合并成一个（图表接口至今还是 mock）。
+- 参数仍走 `shape.js: buildQueryParams` → `teamName` / `startDate` / `endDate`（**驼峰**，与图表接口的下划线不是一套），
+  `systemId` 不填则整个 key 不出现。
+- ⚠️ **`vue.config.js` devServer 必须代理 `^/monthly-report-api`**：不代理的话请求落到 dev-server 自己身上，
+  返回 index.html（控制台**没有任何报错**，页面只是「没数据」，极难排查）。
+- `index.vue` 的 `handleQuery` 有 `.catch`：**只复位状态、不弹 toast** ——
+  `utils/request.js` 拦截器对 500 / 非成功码已统一弹提示，页面再弹就是两条。
+- 本地后端没有这个 Controller（返回 `No static resource ...` code 500），属预期，线上由网关转发。
+
+## 「查看图表」弹窗（2026-12-07 新增，2026-12-08 改版）
 
 - 入口：工具栏**「一键收起」后面**的 `查看图表` 按钮（`.aa-bar__chart`，不随查询状态显示/隐藏）。
   注意它排在条件按钮 `一键收起`（`v-if="searched && hasData"`）之后 ⇒ 没查询时它会往左贴到「查询」旁边，这是预期的。
@@ -128,9 +142,14 @@ AI处置量 AI处置率 AI关闭 AI关单率 人工关闭 人工关单率 自动
 - ⚠️ **成功码是数字 0**（`{code:0,message:'success',data:[...]}`），靠 `res.data.code || 200` 才过拦截器，别写 `code === 200`。
 - ⚠️ **`statistics_date` 是 RFC 1123**（`"Mon, 23 Nov 2026 00:00:00 GMT"`），`chart.js: normalizeDate` 里**直接抽日月年**，
   不走 `new Date()`（GMT 零点换算到 +08:00 只是碰巧同一天，换时区就前移）。mock **故意**也返回 RFC 字符串。
-- 双轴：左轴（实线）= `total_alerts` / `ai_dealt_count` / `ai_closed_count`；右轴（虚线，0~100%）= `ai_dealt_rate` / `ai_closed_rate`。
-  ⚠️ 百分比是**字符串**（`"56.53"`），必须 `toNumber`；缺值给 `null` **不是 0**（0 会画成「那天真的一条没关」）。
-  曲线定义唯一来源 `chart.js` 的 `SERIES_DEFS`。
+- **图表结构（2026-12-08 改版，同事嫌「丑」）**：**上下两块 grid**，共用横轴 + `axisPointer.link` 联动。
+  - 上块 grid[0] = `total_alerts` / `ai_dealt_count` / `ai_closed_count`（**折线** + 淡渐变面积）；
+  - 下块 grid[1] = `ai_dealt_rate` / `ai_closed_rate`（**柱状**，固定 0~100%、25 一档、圆角渐变、柱顶百分比标签）。
+  - 改版前是「双轴五条线」，两条虚线率与三条实线量互相压着，用户评价「有点丑」。**别再改回单图双轴。**
+  - ⚠️ **两块 grid 的 `boundaryGap` 必须一致（都 `true`）**：第一版上块写 `false`，同一日期在两块里横坐标差半个类目宽（首尾 ~40px），折线点对不上柱子中心。
+  - ⚠️ 百分比是**字符串**（`"56.53"`），必须 `toNumber`；缺值给 `null` **不是 0**（0 会画成「那天真的一条没关」）。
+  - 曲线定义唯一来源 `chart.js` 的 `SERIES_DEFS`；概览卡片数据来自纯函数 **`buildSummary(model)`**
+    （均值**只算有值的天**，null 不当 0）。
 - 默认条件：日期**前七天**（今天-6 ~ 今天，`defaultRange()`）、组别「全量」；**打开弹窗即查询一次**（watch visible）。
 - ⚠️ **`team_name` 原样传字典标签**（`全量` / `不限定组别` 也照传中文）。2026-12-07 曾按接口示例
   把这两个传成空串，**用户当场纠正：必须把文字传过去**，后端靠字面量区分。映射只有 `chart.js: toTeamName` 一处。

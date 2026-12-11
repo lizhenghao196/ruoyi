@@ -154,6 +154,20 @@ module.exports = {
       '^/v3/api-docs/(.*)': {
         target: baseUrl,
         changeOrigin: true
+      },
+      /**
+       * 告警分析主查询接口（2026-12-08 新增）。
+       *
+       * 前端请求的地址是 `/monthly-report-api/osenv/cap/event/analyze` —— **不带 /dev-api 前缀**
+       * （网关按这个前缀路由，多套一层会 404）。所以必须单独代理，否则请求落到 dev-server
+       * 自己身上，返回的是 index.html（看着「没数据」但控制台没报错，极难排查）。
+       *
+       * pathRewrite 不写：原样把 `/monthly-report-api/...` 转给后端。
+       * 线上由 nginx / 网关转发，与本规则无关。
+       */
+      '^/monthly-report-api': {
+        target: baseUrl,
+        changeOrigin: true
       }
     },
     disableHostCheck: true,

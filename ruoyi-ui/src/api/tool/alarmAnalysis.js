@@ -18,6 +18,29 @@ import { analyzeRes } from '../../../mockData/res'
  */
 let USE_MOCK = true
 
+/**
+ * 主列表（点击「查询」）的开关 —— **与上面的图表开关互不影响**
+ * ==========================================================================
+ *   false → 真实接口 GET /monthly-report-api/osenv/cap/event/analyze
+ *   true  → 走 mockData/res.js 的 analyzeRes（本地离线演示用）
+ *
+ * ⚠️ 2026-12-08 按需求把主查询切到真实接口，所以这里是 false。
+ *    本地 dev server 只代理 /dev-api，这个路径要在 vue.config.js 里单独代理
+ *    （已加 `^/monthly-report-api` 规则），线上由 nginx / 网关转发。
+ * ⚠️ 本文件同样在 vue.config.js 的 INLINE_FLAG_FILES 白名单里。
+ * ==========================================================================
+ */
+let USE_MOCK_ANALYZE = false
+
+/**
+ * 主列表接口地址 —— **原样用，不许拼 /dev-api 或 /prod-api**（用户 2026-12-08 明确要求）。
+ * 网关按这个前缀路由，多套一层前缀就会 404。
+ */
+const ANALYZE_API_URL = '/monthly-report-api/osenv/cap/event/analyze'
+
+/** 主列表 baseURL：直接打根路径，前缀由后端路径自己带 */
+const ANALYZE_BASE_URL = '/'
+
 /** 图表接口地址（后端拼写就是 repot，别「顺手修正」成 report） */
 const REPORT_API_URL = '/proxy/event_ai_repot/api/ai/report'
 
@@ -95,23 +118,26 @@ export function pickPayload(res) {
  *   ⚠️ `systemId` 是**选填**的：用户没填时调用方不会带这个 key（见 shape.js 的 buildQueryParams）
  */
 export function getAlarmAnalysis(params) {
-  // Mock 模式：示例数据不过滤，直接全量返回
-  return new Promise((resolve) => {
-    setTimeout(() => {
-      resolve({
-        code: 200,
-        msg: 'success',
-        data: JSON.parse(JSON.stringify(analyzeRes))
-      })
-    }, 300)
-  })
+  // 离线演示：示例数据不过滤，直接全量返回
+  if (USE_MOCK_ANALYZE) {
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        resolve({
+          code: 200,
+          msg: 'success',
+          data: JSON.parse(JSON.stringify(analyzeRes))
+        })
+      }, 300)
+    })
+  }
 
-  // 真实接口
-  // return request({
-  //   url: '/tool/alarmAnalysis/list',
-  //   method: 'get',
-  //   params
-  // })
+  // 真实接口（⚠️ 地址里不许再加 /dev-api / /prod-api 前缀）
+  return request({
+    baseURL: ANALYZE_BASE_URL,
+    url: ANALYZE_API_URL,
+    method: 'get',
+    params
+  })
 }
 
 /**

@@ -276,6 +276,15 @@ export default {
           this.searched = true
           this.lastParams = params
         })
+        .catch(() => {
+          // 失败提示由 utils/request.js 的响应拦截器统一弹出（500 / 非成功码都会弹），
+          // 这里只复位展示状态，**不要再 toast 一次**（会弹两条一样的）。
+          this.metricGroups = []
+          this.sections = []
+          this.activeTabs = {}
+          this.collapsed = {}
+          this.searched = true
+        })
         .finally(() => {
           this.loading = false
         })
