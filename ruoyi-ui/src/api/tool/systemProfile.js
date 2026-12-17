@@ -1,5 +1,6 @@
 import request from '@/utils/request'
 import { systemProfileRes } from '../../../mockData/res'
+import { buildTopoDemoProfile } from '../../../mockData/topoDemo'
 
 /**
  * 系统画像接口
@@ -33,10 +34,21 @@ import { systemProfileRes } from '../../../mockData/res'
  */
 const USE_MOCK = true
 
+/**
+ * 链路图「生产规模复刻」开关（仅演示用）
+ * ==========================================================================
+ *   true  → 给「微服务」组件注入 125 个集群 / 275 条链路 / 3 层（复刻生产截图）
+ *           页面操作：查询 → 点组件「微服务」→ 一键展开 → 放大查看链路关系图
+ *   false → 用 mockData/res.js 原始数据（微服务只有 3 条链路 / 4 个节点）
+ * 数据生成逻辑见 mockData/topoDemo.js，不涉及真实接口
+ * ==========================================================================
+ */
+const USE_TOPO_DEMO = true
+
 const MOCK_PROFILE = {
   code: 200,
   msg: 'success',
-  data: systemProfileRes
+  data: USE_TOPO_DEMO ? buildTopoDemoProfile(systemProfileRes) : systemProfileRes
 }
 
 // mock：从源端下载资源配置

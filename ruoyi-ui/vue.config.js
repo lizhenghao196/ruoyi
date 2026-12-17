@@ -135,7 +135,7 @@ module.exports = {
   assetsDir: 'static',
   // 如果你不需要生产环境的 source map，可以将其设置为 false 以加速生产环境构建。
   productionSourceMap: false,
-  transpileDependencies: ['quill'],
+  transpileDependencies: ['quill', '@antv/g6', '@antv/g6-core', '@antv/g6-pc'],
   // webpack-dev-server 相关配置
   devServer: {
     host: '0.0.0.0',

@@ -1,6 +1,14 @@
 # REF — 系统画像（`views/tool/systemProfile/`）
 
-> 页面：`index.vue`（2876 行，单文件）+ `linkTopology.js`（纯函数：链路规范化 / 筛选 / 瀑布布局）。
+> ⚠️ **2026-12-17 起链路关系图已从 ECharts 4.9 改为 AntV G6 4.8**（仍保持自上而下、不分组、不做折叠）。
+> 下文 §3 / §3.5 / §3.6 / §4 中关于 echarts/zrender 的实现细节（`lines` 系列无 label、scatter 锚点、flow motionBlur、zlevel、scatter 拖拽等）**已作废**；
+> 新的实现要点（G6 仅作渲染器、自研命中/拖拽/缩放、世界坐标 + fitZoom、zoom≥0.88 才出节点名、状态 diff 聚焦、`vue.config.js` transpileDependencies 需含 `@antv/g6*`、改配置后重启 dev server）见 `2026-12-17.md`。
+> ⚠️ 2026-12-17 晚补充：**小图（节点≤14 且边≤12）且集群未全部展开（没点一键展开）时，连线恢复「虚线 + 流动光点」**（`topoFlowEnabled` + `setupTopoFlow`/`stepTopoFlow`，rAF 沿 `cubic-vertical` 曲线推光点）；一键展开或大图仍为静态实线。见 `2026-12-17.md` 末节。
+> ⚠️ 2026-12-17 更晚：曾试过「大图交叉多时切力导向 + 同社区局部交换」，**当天被领导否决并整体回退**（`linkTopology.js` 的 `buildForceTopology`/`countEdgeCrossings`、`index.vue` 的 `topoAutoLayout`/force 分支均已删除）；现在**所有规模一律按层布局**（小图分层+虚线流动，大图分层实线）。不要重新引入力导向。
+> ⚠️ 2026-12-17 15:10：链路对象可选字段 `node_cluster_name` → 同名 snode 合并为集群节点（紫色圆角方块，`isCluster`），多条同源同目标边合并为一条，desc 用「；」拼接；点击集群节点卡片展示 `clusterMembers`（该集群所有 snode）；无字段链路保持普通节点。实现见 `linkTopology.js` 第 0 步聚合 + `index.vue` `registerTopoNode`/`showTopoHover`；mock 在 `mockData/topoDemo.js`（db/es/redis/kafka 四类叶子）。见 `2026-12-17.md`。
+> 筛选逻辑 §1 / §2、悬浮卡片固定/复制、组件操作 §6 仍然有效。
+
+> 页面：`index.vue`（单文件）+ `linkTopology.js`（纯函数：链路规范化 / 筛选 / 瀑布布局）。
 > 数据：`ruoyi-ui/mockData/res.js` 的 `systemProfileRes`（`组件拓扑` / `链路` / `集群关系` / `基础信息`），
 > api 层 `src/api/tool/systemProfile.js`（**目前是纯 mock**，真实接口注释在函数尾部）。
 

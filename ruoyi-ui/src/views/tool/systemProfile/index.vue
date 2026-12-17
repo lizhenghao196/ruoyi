@@ -403,7 +403,7 @@
               {{ activeComponent }}
             </span>
             <span class="profile-link__count"
-              >{{ links.length }} 条链路 · {{ linkNodeCount }} 个节点</span
+              >{{ linkEdgeCount }} 条链路 · {{ linkNodeCount }} 个节点</span
             >
             <!-- 右侧：节点名常显时不用提示「悬浮查看节点」；空间不够常显才给这句提示 -->
             <div class="profile-link__actions">
@@ -450,6 +450,7 @@
             <div ref="linkChart" class="profile-link__canvas" />
             <div
               v-if="topoHover && topoHover.mode === 'inline'"
+              ref="topoHoverCard"
               class="profile-hover"
               :class="{ 'is-pinned': topoHover.pinned }"
               :style="{ left: topoHover.left + 'px', top: topoHover.top + 'px' }"
@@ -477,6 +478,18 @@
               </div>
               <div v-if="topoHover.meta.length" class="profile-hover__meta">
                 <span v-for="(m, i) in topoHover.meta" :key="i">{{ m }}</span>
+              </div>
+              <!-- 集群节点：展示该集群下所有链路 snode（可滚动，点击固定后可选中复制） -->
+              <div
+                v-if="topoHover.members && topoHover.members.length"
+                class="profile-hover__members"
+              >
+                <div class="profile-hover__members-title">
+                  包含节点（{{ topoHover.members.length }}）
+                </div>
+                <ul class="profile-hover__members-list">
+                  <li v-for="m in topoHover.members" :key="m">{{ m }}</li>
+                </ul>
               </div>
               <!-- 链路描述：后端没给 desc 字段时整段不出现 -->
               <p v-if="topoHover.desc" class="profile-hover__desc">
@@ -680,12 +693,17 @@
         <div class="profile-topo-dialog__bar">
           <span class="profile-topo-dialog__meta"
             >{{ activeComponent ? activeComponent + " · " : ""
-            }}{{ links.length }} 条链路 · {{ linkNodeCount }} 个节点 · 自上而下分层展示</span
+            }}{{ linkEdgeCount }} 条链路 · {{ linkNodeCount }} 个节点 · 自上而下分层展示</span
           >
           <div class="profile-topo-dialog__actions">
-            <!-- 节点名按画布宽度截短（机房前缀 + 角色），悬浮才给全名，这里点一句 -->
+            <!-- 聚焦配色图例：悬浮/点击节点时，入边=上游、出边=下游 -->
+            <span class="profile-topo-dialog__legend">
+              <i class="is-up" /><span>上游</span>
+              <i class="is-down" /><span>下游</span>
+            </span>
+            <!-- 节点名默认不常显，放大到够读才出现；悬浮任意节点都能看全名 -->
             <span class="profile-topo-dialog__tip"
-              >拖拽节点 · 拖拽平移 · 滚轮缩放 · 悬浮看全名</span
+              >拖拽节点 · 拖拽平移 · 滚轮缩放 · 放大显示节点名</span
             >
             <el-button size="mini" round @click="resetTopoView('dialog')"
               >重置视图</el-button
@@ -696,6 +714,7 @@
           <div ref="topoDialogChart" class="profile-topo-dialog__canvas" />
           <div
             v-if="topoHover && topoHover.mode === 'dialog'"
+            ref="topoHoverCard"
             class="profile-hover"
             :class="{ 'is-pinned': topoHover.pinned }"
             :style="{ left: topoHover.left + 'px', top: topoHover.top + 'px' }"
@@ -724,6 +743,17 @@
             <div v-if="topoHover.meta.length" class="profile-hover__meta">
               <span v-for="(m, i) in topoHover.meta" :key="i">{{ m }}</span>
             </div>
+            <div
+              v-if="topoHover.members && topoHover.members.length"
+              class="profile-hover__members"
+            >
+              <div class="profile-hover__members-title">
+                包含节点（{{ topoHover.members.length }}）
+              </div>
+              <ul class="profile-hover__members-list">
+                <li v-for="m in topoHover.members" :key="m">{{ m }}</li>
+              </ul>
+            </div>
             <p v-if="topoHover.desc" class="profile-hover__desc">
               {{ topoHover.desc }}
             </p>
@@ -742,7 +772,7 @@
 </template>
 
 <script>
-import * as echarts from "echarts";
+import G6 from "@antv/g6";
 import JsonViewer from "vue-json-viewer";
 import "vue-json-viewer/style.css";
 import {
@@ -776,100 +806,90 @@ const COMPONENT_ORDER = [
 // 只有这几类组件的集群有源端配置文件可读，其余组件折叠头里不出现按钮
 const CONFIG_ACTION_COMPONENTS = ["NGINX", "HAPROXY", "微服务", "JAVA微服务"];
 
-// 链路关系图（瀑布拓扑）视觉配置：和页面同色系的浅色「蓝图」。
-// 节点就是链路里出现的原始名字，不区分类型/集群，全部同一个色系；
-// 唯一的变化是大小随连接数微增（连接越多越显眼）
+// ================= 链路关系图（G6 自上而下分层拓扑） =================
+// 视觉配置：统一蓝色系、不分组；节点大小表示连接数；悬浮时上游/下游分色高亮
 const TOPO_COLORS = {
-  // 节点：上浅下深的蓝色渐变 + 白色内圈，白底上像一块块立体的蓝宝石
-  nodeTop: "#8ec6ff",
-  nodeBottom: "#2f74c0",
-  nodeBorder: "rgba(255, 255, 255, 0.95)",
-  nodeShadow: "rgba(47, 116, 192, 0.34)",
-  // 悬浮：整体提亮（上端更浅、下端更饱和）+ 深一点的描边，
-  // 白底上不会糊成一片白，一眼看出亮的是这一颗
-  nodeTopBright: "#cfe6ff",
-  nodeBottomBright: "#409eff",
-  nodeBorderBright: "rgba(31, 111, 208, 0.9)",
-  nodeShadowBright: "rgba(64, 158, 255, 0.55)",
-  // 连线：浅蓝灰，和浅色底拉得开又不喧宾夺主（跨多层的跳线用更淡的 edge）
-  edge: "rgba(154, 180, 216, 0.72)",
-  edgeStrong: "rgba(124, 160, 210, 0.9)",
-  // 悬浮时被点亮的相邻连线：深蓝，和浅色静态线一眼分得开
-  edgeActive: "rgba(23, 100, 196, 0.95)",
-  // 沿链路流动的光点：主题蓝但带透明度 —— 它只是「有东西在流动」的暗示，
-  // 不该抢过节点和连线本身；悬浮时被点亮的那几条稍亮，因为那时视线就在这里
-  flow: "rgba(64, 158, 255, 0.5)",
-  flowActive: "rgba(64, 158, 255, 0.85)",
+  node: "#5b9cf0",
+  nodeFocus: "#2f74c0",
+  // 集群节点：圆角方块 + 紫色，和普通蓝色圆形节点一眼区分
+  cluster: "#7b61d9",
+  clusterFocus: "#5b3fc4",
+  clusterShadow: "rgba(91, 63, 196, 0.30)",
+  clusterRing: "rgba(123, 97, 217, 0.42)",
+  clusterGlyph: "rgba(255, 255, 255, 0.82)",
+  nodeBorder: "#ffffff",
+  nodeShadow: "rgba(47, 116, 192, 0.30)",
+  nodeRing: "rgba(64, 158, 255, 0.42)",
   label: "#4d6785",
-  // 直接画在线段上的 desc 文字：淡蓝药丸底 + 深一点的蓝字，
-  // 压在半透明的虚线上也读得清，又不会比节点名更抢眼
+  edge: "rgba(122, 152, 192, 0.46)",
+  edgeLong: "rgba(140, 166, 200, 0.28)",
+  edgeUp: "#e08a2e", // 上游（入边）
+  edgeDown: "#1f9d8f", // 下游（出边）
+  edgeActive: "#2f74c0",
+  // 小图（未一键展开、节点/连线都少）的「虚线 + 流动光点」配色，沿用旧版视觉
+  edgeFlow: "rgba(124, 160, 210, 0.9)",
+  flow: "rgba(64, 158, 255, 0.85)",
   edgeLabel: "#41678f",
   edgeLabelBg: "rgba(251, 253, 255, 0.94)",
   edgeLabelBorder: "#dbe8f8",
 };
 
-// 节点外形：六边形（尖顶），比圆角方块更像「节点」，小尺寸下轮廓也清晰
-// 100×100 视口内绘制，echarts 会按 symbolSize 等比缩放
-const TOPO_NODE_SYMBOL =
-  "path://M50,3 L93,26.5 L93,73.5 L50,97 L7,73.5 L7,26.5 Z";
-
-// 系列的 id：悬浮高亮相邻连线时按 id 局部更新，避免整图重建
-const TOPO_EDGE_SERIES = "topo-edges"; // 全部连线（静态虚线）
-const TOPO_FLOW_SERIES = "topo-flow"; // 沿连线流动的光点（线条本身不画）
-const TOPO_FOCUS_SERIES = "topo-focus"; // 悬浮时高亮的相邻连线 + 光点
-const TOPO_NODE_SERIES = "topo-nodes"; // 节点
-// 线段上的 desc 文字。echarts 4.9 的 lines 系列压根不渲染 label
-// （LinesView 走 LineDraw/EffectLine，整条链路里没有 label 分支），
-// 所以文字只能自己用 scatter 挂在线段中点上
-const TOPO_EDGE_LABEL_SERIES = "topo-edge-labels";
-
-// 分层画布（zlevel）：流动光点的拖尾是 zrender 的 motionBlur 实现的 ——
-// 它把整层画布按 lastFrameAlpha 叠加到下一帧，而且这层不再被自动清空。
-// 所以「有光点的层」上不能放静态内容：静态虚线和节点会被一帧帧反复叠加，
-// 越叠越亮、还留下运动残影（看起来就是一片糊的荧光）。分开成独立画布后，
-// 光点在自己那层留拖尾，连线和节点各自干净
-const TOPO_ZLEVEL_EDGE = 1; // 静态虚线
-const TOPO_ZLEVEL_FLOW = 2; // 流动光点（唯一开 motionBlur 的层）
-const TOPO_ZLEVEL_FOCUS = 3; // 悬浮高亮
-const TOPO_ZLEVEL_NODE = 4; // 节点 + 文字
-
-// 世界坐标下的层间距：下限（实际值按画布宽高比反解，见 topoLayoutFor）。
-// 再小上下两层就要压到一起了，所以只允许放大
-const TOPO_LAYER_GAP = 120;
-// 反解出的层内水平间距的上下限：太窄文字挤在一起，太宽会被缩得很小
-const TOPO_COL_GAP_MIN = 96;
-const TOPO_COL_GAP_MAX = 340;
-
-// 节点文字：长名截断，完整名看 tooltip。
-// 节点名现在是**集群名**（bjb-dasp-nginx-kzx 这种 19~27 字符），比原来的主机名短不到哪去，
-// 所以上限放到 24：绝大多数集群名能整串画出来，只有 BJ-DB@auth-service-switchadapt 这种
-// 超长的才截。小图里文字只在悬浮时出现，一次只有一条，放宽不会压字；
-// 弹窗里文字常显、一层又可能有 20 多个节点，能画几个字要按实际列距反算
-// （见 topoState 里的 labelMax），这里的上限只负责兜住
-const TOPO_LABEL_MAX = 24;
-const TOPO_LABEL_MAX_DIALOG = 26;
-const TOPO_LABEL_MIN_DIALOG = 6;
-// 11px 字号下拉丁字符的近似宽度（含字距）
-const TOPO_LABEL_CHAR_W = 6.6;
-// 节点名的排布参数：画在节点正下方，距节点 6px、行高 13px。
-// 抽成常量是因为「小图要不要常显节点名」的判定要按同样的尺寸去摆矩形（见 inlineLabelsFit），
-// 两边写死两个数迟早会对不上
-const TOPO_NODE_LABEL_DISTANCE = 6;
-const TOPO_NODE_LABEL_LINE_H = 13;
-// 小图里常显节点名时，名字之间至少留的空隙（px）
-const TOPO_INLINE_LABEL_GAP = 10;
-
-// ---- 线段上的 desc（「空间合适就直出，不合适退回悬浮卡片」的判定）----
-// 密度上限：节点 / 线段任一超了就不直出。十几个节点起步的图上到处挂文字等于糊成一片，
-// 那时候 desc 只在悬浮连线的卡片里给
-const TOPO_EDGE_LABEL_MAX_NODES = 14;
+// 小图（节点 ≤ 14）desc 才直出到线上；再密就只放悬浮卡片里
+const TOPO_SMALL_NODES = 14;
 const TOPO_EDGE_LABEL_MAX_EDGES = 12;
-// 文字宽度上下限（px）：超过上限就截断（全文在悬浮卡片里）；
-// 连下限都放不下说明线段太短，干脆不画 —— 画个「解…」还不如不画
+// 小图连线「虚线 + 流动光点」（旧版 echarts 效果的 G6 复刻）：
+// 仅在「集群还没一键展开」且节点 ≤ 14、连线 ≤ 12 时启用；一键展开或大图仍用静态实线
+const TOPO_FLOW_DASH = [6, 5];
+const TOPO_FLOW_PERIOD = { inline: 4200, dialog: 3600 }; // 光点走完一条线的时间（ms）
+const TOPO_FLOW_RADIUS = { inline: 1.9, dialog: 2.3 }; // 光点半径（世界单位）
+const TOPO_FLOW_TRAIL = [0, 0.022, 0.044]; // 光点 + 两节拖尾的相位偏移
+const TOPO_FLOW_STAGGER = 0.17; // 相邻连线光点的起始相位错开量
 const TOPO_EDGE_LABEL_MAX_W = 200;
 const TOPO_EDGE_LABEL_MIN_W = 60;
-// 文字两端要留的空白（和两端节点的间隙）
 const TOPO_EDGE_LABEL_PAD = 26;
+
+// 世界坐标（G6 预设布局；1 世界单位 ≈ 1px @ zoom=1）
+const TOPO_DIALOG_COL_GAP = 136;
+const TOPO_INLINE_COL_GAP = 80;
+const TOPO_SMALL_COL_GAP_MIN = 120;
+// 大图按连线聚拢时的最小列间距：同簇节点可以靠得更近（< 设计列距），连线更短
+const TOPO_DIALOG_MIN_GAP = 100;
+const TOPO_INLINE_MIN_GAP = 80;
+const TOPO_LAYER_GAP_MIN = 120;
+const TOPO_LAYER_GAP_SCREEN_DIALOG = 130;
+const TOPO_LAYER_GAP_SCREEN_INLINE = 104;
+
+// 节点直径（世界单位）：大小随连接数增长；大图 fit 后缩成小点
+const TOPO_NODE_SIZE = {
+  small: { min: 12, max: 26, k: 3.6 },
+  dialog: { min: 26, max: 58, k: 6.4 },
+  inline: { min: 26, max: 50, k: 5.2 },
+};
+// 连线线宽（世界单位）
+const TOPO_EDGE_WIDTH = {
+  small: { base: 1.4, focus: 2.4 },
+  dialog: { base: 2.6, focus: 3.8 },
+  inline: { base: 3.6, focus: 5 },
+};
+
+// 节点名：大图放大到该 zoom（且几何放得下）才显示；小图 fit 后 zoom≈1 自然常显
+const TOPO_LABEL_SHOW_ZOOM = 0.6;
+const TOPO_LABEL_MAX = 26;
+const TOPO_LABEL_CHAR_W = 6.6;
+const TOPO_NODE_LABEL_DISTANCE = 6;
+const TOPO_NODE_LABEL_LINE_H = 13;
+const TOPO_NODE_FONT = 11;
+
+// 画布缩放范围与步长
+const TOPO_ZOOM_MIN = 0.1;
+const TOPO_ZOOM_MAX = 3.2;
+const TOPO_ZOOM_STEP = 1.22;
+// 悬浮连线命中容差（屏幕像素）
+const TOPO_HOVER_TOL = 8;
+// 悬浮卡片与节点（外轮廓）/连线中点之间的固定间距（屏幕像素）
+const TOPO_HOVER_GAP = 12;
+// 三次贝塞尔命中测试采样段数
+const TOPO_HOVER_STEPS = 12;
 
 // 单个字符的估算宽度：中日韩 / 全角按 11px，其余按 6.2px。
 // 比真实宽度略宽一点点 —— 宁可判「放不下」也别让文字压到节点上
@@ -915,19 +935,13 @@ function shortNodeName(name, max = TOPO_LABEL_MAX) {
 }
 
 // 画在节点下面的是名字里「有信息量」的那一段。
-// 节点名现在就是**集群名**（链路 fnode === 组件拓扑第二层 key），所以默认整串照画 ——
-// 用户在主机列表里看到的就是这个名字，两边必须对得上，不能再自己加工。
+// 节点名就是集群名（链路 fnode === 组件拓扑第二层 key），默认整串照画；
 // 只有两类名字要削：
 //   三段式主机名  bpc@SZ-CS-SCYW-CSPROD@bpc-scheduler → CSPROD@bpc-scheduler
-//     集群路径只留最后一段，但一定要留 —— 同一套应用在 CS / 科技园两个机房各部署一份，
-//     只取角色的话两个节点会同时叫 bpc-scheduler，谁也认不出哪个是哪个
-//     （真后端返回这种主机名时用得上；集群名不会有三段）
 //   域名取第一个点之前  starcard-dasp.gw.khx.cc → starcard-dasp
-// ⚠️ 两段式名字（`BJ-DB@auth-adapt-mcd` 这种集群名）**不削**：早期版本会只留 @ 后面那段，
-//    结果图上显示 auth-adapt-mcd、主机列表里叫 BJ-DB@auth-adapt-mcd，对不上。
+// ⚠️ 两段式名字（`BJ-DB@auth-adapt-mcd` 这种集群名）不削，否则和主机列表对不上
 function topoLabelOf(name) {
   const raw = String(name || "");
-  // 端口要留着：同一个域名带不带端口是两条链路，截掉就分不出来了
   const port = raw.lastIndexOf(":");
   const suffix = port > 0 ? raw.slice(port) : "";
   const body = suffix ? raw.slice(0, port) : raw;
@@ -941,12 +955,7 @@ function topoLabelOf(name) {
   return (dot > 0 ? body.slice(0, dot) : body) + suffix;
 }
 
-// 节点下面真正画出来的文字。
-// 一行放不下就截短 —— 但机房代码 + @ 要占掉前面七八个字符，剩不下几个字给角色时，
-// 截出来就是「CSPROD@bpc…」：同一个机房里的 app / batch / scheduler / 各种网关
-// 全长一个样，等于没名字。角色至少要留下 6 个字符（bpc-app 和 bpc-api-gateway
-// 到第 6 个字符才分开），留不下就折成两行（机房代码一行、角色一行）——
-// 弹窗里的行距本来就够，多占一行比留一堆分不清的名字强
+// 节点下面真正画出来的文字。一行放不下就截短；完整名永远在悬浮卡片里
 function topoNodeLabel(name, max) {
   const text = topoLabelOf(name);
   if (text.length <= max) return text;
@@ -961,20 +970,6 @@ function topoNodeLabel(name, max) {
   return shortNodeName(text, max);
 }
 
-// 画布缩放范围：再小节点就只剩一个点，再大一点内容就撑满整屏
-const TOPO_ZOOM_MIN = 0.45;
-const TOPO_ZOOM_MAX = 5;
-// 滚轮每格的缩放倍率（按倍率而不是固定步长，放得很大时也不会一格跳出去）
-const TOPO_ZOOM_STEP = 1.14;
-// 悬浮连线的命中容差（屏幕像素）：虚线本身很细，给宽一点才好点中
-const TOPO_HOVER_TOL = 8;
-// 高亮某条（某几条）连线时，其余连线的透明度。
-// 不能压到 0.1 那种「几乎消失」——整张图会看起来只剩高亮的那条线，
-// 关系图的上下文（其它链路怎么走）全丢了。压暗到一半左右，能看出主次但都还在
-const TOPO_EDGE_DIM = 0.45;
-// 连线的二次贝塞尔采样段数（10 段足够，容差 8px 看不出偏差）
-const TOPO_HOVER_STEPS = 10;
-
 // 点到线段的距离（命中测试用；无依赖的纯几何，放模块级避免每次调用都新建闭包）
 function distToSegment(x, y, a, b) {
   const dx = b[0] - a[0];
@@ -988,21 +983,152 @@ function distToSegment(x, y, a, b) {
   return Math.sqrt(px * px + py * py);
 }
 
-// 光标样式：画布可能已经被 dispose（弹窗关闭、容器重绘），这时静默跳过
-function zrSetCursor(chart, style) {
-  const zr = chart && chart.getZr();
-  if (!zr || (zr.isDisposed && zr.isDisposed())) return;
-  zr.setCursorStyle(style);
-}
-
-// zr.on(...) 回调收到的是 zrender 的 packet（zrender/lib/Handler.js makeEventPacket），
-// 坐标只挂在 offsetX/offsetY 上，**没有** zrX/zrY —— 那是 packet 内部原始 DOM 事件上的字段。
-// 早期版本直接读 e.zrX/e.zrY 拿到的是 undefined，命中测试拿 undefined 比距离必然全部落空：
-// 节点拖不动、悬浮不高亮，连平移都会把 view 算成 NaN（整张图散架）。原始事件在 packet.event 里
-function zrEventXY(e) {
-  const x = e.offsetX != null ? e.offsetX : e.zrX;
-  const y = e.offsetY != null ? e.offsetY : e.zrY;
-  return [x == null ? 0 : x, y == null ? 0 : y];
+// G6 自定义节点：圆形节点 + 入口外环 + 按需显示的节点名。
+// 节点名在 draw 时默认透明，由 show-label 状态控制显隐（大图放大到够读才显示）
+function registerTopoNode() {
+  if (G6.__spTopoNodeRegistered) return;
+  G6.__spTopoNodeRegistered = true;
+  G6.registerNode(
+    "topo-node",
+    {
+      draw(cfg, group) {
+        const size = cfg.size || 16;
+        const r = size / 2;
+        const isCluster = !!cfg.isCluster;
+        if (cfg.isRoot) {
+          const extra = Math.max(3, size * 0.14);
+          if (isCluster) {
+            group.addShape("rect", {
+              attrs: {
+                x: -r - extra,
+                y: -r - extra,
+                width: size + extra * 2,
+                height: size + extra * 2,
+                radius: size * 0.24,
+                fill: "transparent",
+                stroke: TOPO_COLORS.clusterRing,
+                lineWidth: Math.max(1, size * 0.05),
+              },
+              name: "topo-node-ring",
+              draggable: true,
+            });
+          } else {
+            group.addShape("circle", {
+              attrs: {
+                x: 0,
+                y: 0,
+                r: r + extra,
+                fill: "transparent",
+                stroke: TOPO_COLORS.nodeRing,
+                lineWidth: Math.max(1, size * 0.05),
+              },
+              name: "topo-node-ring",
+              draggable: true,
+            });
+          }
+        }
+        let key;
+        if (isCluster) {
+          // 集群节点：紫色圆角方块（表示「一组节点」的容器）+ 内部白色小方框
+          key = group.addShape("rect", {
+            attrs: {
+              x: -r,
+              y: -r,
+              width: size,
+              height: size,
+              radius: size * 0.24,
+              fill: TOPO_COLORS.cluster,
+              stroke: TOPO_COLORS.nodeBorder,
+              lineWidth: Math.max(1.2, size * 0.05),
+              shadowBlur: 6,
+              shadowColor: TOPO_COLORS.clusterShadow,
+              cursor: "pointer",
+            },
+            name: "topo-node-key",
+            draggable: true,
+          });
+          group.addShape("rect", {
+            attrs: {
+              x: -r + size * 0.27,
+              y: -r + size * 0.27,
+              width: size * 0.46,
+              height: size * 0.46,
+              radius: size * 0.09,
+              fill: "transparent",
+              stroke: TOPO_COLORS.clusterGlyph,
+              lineWidth: Math.max(1, size * 0.055),
+            },
+            name: "topo-node-glyph",
+            draggable: true,
+          });
+        } else {
+          key = group.addShape("circle", {
+            attrs: {
+              x: 0,
+              y: 0,
+              r,
+              fill: TOPO_COLORS.node,
+              stroke: TOPO_COLORS.nodeBorder,
+              lineWidth: Math.max(1.2, size * 0.05),
+              shadowBlur: 6,
+              shadowColor: TOPO_COLORS.nodeShadow,
+              cursor: "pointer",
+            },
+            name: "topo-node-key",
+            draggable: true,
+          });
+        }
+        group.addShape("text", {
+          attrs: {
+            x: 0,
+            y: r + TOPO_NODE_LABEL_DISTANCE,
+            text: cfg.label || cfg.id,
+            textAlign: "center",
+            textBaseline: "top",
+            fontSize: TOPO_NODE_FONT,
+            fill: TOPO_COLORS.label,
+            opacity: 0,
+          },
+          name: "topo-node-label",
+          draggable: true,
+        });
+        return key;
+      },
+      setState(name, value, item) {
+        const group = item.getContainer();
+        const states = item.getStates();
+        const dim = states.indexOf("dim") >= 0;
+        const showLabel = states.indexOf("show-label") >= 0;
+        if (name === "focus") {
+          const key = group.find((s) => s.get("name") === "topo-node-key");
+          if (key) {
+            const model = item.getModel();
+            const isCluster = !!model.isCluster;
+            const baseW = Math.max(1.2, (model.size || 16) * 0.05);
+            key.attr({
+              fill: value
+                ? isCluster
+                  ? TOPO_COLORS.clusterFocus
+                  : TOPO_COLORS.nodeFocus
+                : isCluster
+                ? TOPO_COLORS.cluster
+                : TOPO_COLORS.node,
+              lineWidth: value ? 2.6 : baseW,
+            });
+          }
+        }
+        group.getChildren().forEach((child) => {
+          const cname = child.get("name");
+          if (cname === "topo-node-label") {
+            child.attr("opacity", showLabel ? (dim ? 0.35 : 1) : 0);
+          } else {
+            child.attr("opacity", dim ? 0.22 : 1);
+          }
+        });
+      },
+    },
+    "single-node"
+  );
 }
 
 // 主机列表列定义：已知字段的中文表头 + 期望列宽（minWidth，不是固定宽度）；
@@ -1065,8 +1191,6 @@ export default {
       switchDialogVisible: false, // 系统切换弹窗
       switchQuery: "", // 切换弹窗内的查询输入（与主搜索框独立）
       relationDialogVisible: false, // 集群关系弹窗
-      linkChart: null, // ECharts 实例（页面内链路关系图）
-      topoDialogChart: null, // ECharts 实例（放大弹窗内的链路关系图）
       topo: null, // 链路瀑布拓扑（normalizeLinks + buildTopology 产物，每次查询后计算一次）
       topoDialogVisible: false, // 链路关系图放大弹窗
       // 悬浮卡片（节点 / 连线）：{ mode, left, top, title, meta[], desc }
@@ -1094,8 +1218,8 @@ export default {
   },
 
   created() {
-    // 两个画布的渲染状态（数据项 / 位置表 / 视图变换）。刻意不做响应式：
-    // 里面挂着几十个节点和连线的数据项，Vue 逐层劫持纯属浪费，它只服务于交互回调
+    // 两个画布的 G6 实例与交互状态（位置表 / 命中数据 / 监听）。刻意不做响应式：
+    // 里面挂着节点、连线、G6 实例，Vue 逐层劫持纯属浪费，它只服务于交互回调
     this._topoStates = { inline: null, dialog: null };
   },
 
@@ -1148,15 +1272,10 @@ export default {
       window.cancelAnimationFrame(this._placeholderRaf);
       this._placeholderRaf = 0;
     }
-    if (this.linkChart) {
-      this.linkChart.dispose();
-      this.linkChart = null;
-    }
-    if (this.topoDialogChart) {
-      this.topoDialogChart.dispose();
-      this.topoDialogChart = null;
-    }
+    this.disposeTopoChart("inline");
+    this.disposeTopoChart("dialog");
     this._topoStates = { inline: null, dialog: null };
+    this.topoHover = null;
     this.topoHover = null;
   },
 
@@ -1351,6 +1470,10 @@ export default {
     linkNodeCount() {
       return (this.topo && this.topo.nodes.length) || 0;
     },
+    // 链路关系图连线数（集群节点合并后实际画出来的边数，与节点数口径一致）
+    linkEdgeCount() {
+      return (this.topo && this.topo.edges.length) || 0;
+    },
     // 空态文案分三种：整份画像没给链路 / 集群全被收起 / 展开的集群都没匹配到链路
     linkEmptyTitle() {
       return this.allLinks.length ? "无链路" : "暂无链路数据";
@@ -1513,8 +1636,8 @@ export default {
       this.links = links;
       // 节点位置只由链路关系决定（分层 + 层内重心排序），没有任何需要特殊标记的节点
       this.topo = buildTopology(this.links, {
-        colGap: TOPO_COL_GAP_MIN,
-        layerGap: TOPO_LAYER_GAP,
+        colGap: TOPO_DIALOG_COL_GAP,
+        layerGap: TOPO_LAYER_GAP_MIN,
       });
       // 换了一批链路 ⇒ 之前按画布尺寸缓存的布局作废
       this._topoLayoutKey = "";
@@ -1535,315 +1658,720 @@ export default {
       });
     },
 
-    // 扔掉某个画布的 echarts 实例（重绘前 / 变成无链路时都要调）。
-    // 容器被 v-if 摘掉后实例还挂着旧 DOM，不 dispose 会漏
+    // 扔掉某个画布的 G6 实例与 DOM 监听（重绘前 / 变成无链路时都要调）
     disposeTopoChart(mode) {
-      const chart = mode === "dialog" ? this.topoDialogChart : this.linkChart;
-      if (chart) {
-        chart.dispose();
-        if (mode === "dialog") this.topoDialogChart = null;
-        else this.linkChart = null;
+      const state = this._topoStates && this._topoStates[mode];
+      if (!state) {
+        if (this.topoHover && this.topoHover.mode === mode) this.topoHover = null;
+        return;
+      }
+      this.unbindTopoDom(state);
+      if (state.flowRaf) {
+        window.cancelAnimationFrame(state.flowRaf);
+        state.flowRaf = null;
+      }
+      state.flowMode = false;
+      state.flowDots = [];
+      if (state.graph) {
+        try {
+          state.graph.destroy();
+        } catch (e) {
+          // 容器已被移除时 destroy 可能报错，忽略
+        }
       }
       this._topoStates[mode] = null;
-      // 实例都没了，卡片必须一起收掉（固定态也收）
-      this.clearTopoHover(mode, true);
+      if (this.topoHover && this.topoHover.mode === mode) this.topoHover = null;
     },
 
-    // ---------- 链路关系图（瀑布拓扑） ----------
-    // mode: "inline" 页面内小图（默认不显示文字、悬浮才显示）/ "dialog" 放大弹窗（文字常显）
-    // 两个画布的交互完全一致：拖拽节点、拖拽平移、滚轮缩放、悬浮高亮
+    unbindTopoDom(state) {
+      const ls = state && state.listeners;
+      if (!ls) return;
+      state.el.removeEventListener("mousemove", ls.onMove);
+      state.el.removeEventListener("mousedown", ls.onDown);
+      window.removeEventListener("mouseup", ls.onUp);
+      state.el.removeEventListener("mouseleave", ls.onLeave);
+      state.el.removeEventListener("wheel", ls.onWheel);
+      state.listeners = null;
+    },
+
+    bindTopoDom(state) {
+      const el = state.el;
+      const ls = {
+        onMove: (e) => this.onTopoMouseMove(state, e),
+        onDown: (e) => this.onTopoMouseDown(state, e),
+        onUp: (e) => this.onTopoMouseUp(state, e),
+        onLeave: () => this.onTopoMouseLeave(state),
+        onWheel: (e) => this.onTopoWheel(state, e),
+      };
+      el.addEventListener("mousemove", ls.onMove);
+      el.addEventListener("mousedown", ls.onDown);
+      window.addEventListener("mouseup", ls.onUp);
+      el.addEventListener("mouseleave", ls.onLeave);
+      el.addEventListener("wheel", ls.onWheel, { passive: false });
+      state.listeners = ls;
+      el.style.cursor = "grab";
+    },
+
+    topoEventLocal(state, e) {
+      const rect = state.el.getBoundingClientRect();
+      return [e.clientX - rect.left, e.clientY - rect.top];
+    },
+
+    // ---------- 链路关系图（G6 自上而下分层） ----------
+    // mode: "inline" 页面内小图 / "dialog" 放大弹窗
+    // 两个画布共用同一套 G6 模型与交互：拖拽节点、拖拽平移、滚轮缩放、悬浮高亮
     renderTopoChart(mode) {
       const el =
         mode === "dialog" ? this.$refs.topoDialogChart : this.$refs.linkChart;
-      // 没链路可画（字段缺失 / 当前组件一条都没匹配上）时容器已经不在了，
-      // 这里只负责把旧实例收掉
       if (!el || !this.topo || !this.topo.nodes.length) {
         this.disposeTopoChart(mode);
         return;
       }
-      // 重建前先扔旧实例：容器是复用的，不 dispose 会叠出两层画布
       this.disposeTopoChart(mode);
-      const chart = echarts.init(el);
-      if (mode === "dialog") this.topoDialogChart = chart;
-      else this.linkChart = chart;
-      const topo = this.topoLayoutFor(mode, el);
-      const state = this.topoState(mode, el, topo);
-      this._topoStates[mode] = state;
-      // 小图里节点名常显与否会改表头那句提示，同步给模板（值没变就不触发重渲染，
-      // 所以不会和 ResizeObserver 形成来回重排）
-      if (mode === "inline" && this.inlineNodeLabels !== state.showNodeLabels) {
-        this.inlineNodeLabels = state.showNodeLabels;
+      const info = this.topoLayoutFor(mode, el);
+      if (!info || !info.layout || !info.layout.nodes.length) {
+        this.disposeTopoChart(mode);
+        return;
       }
-      chart.setOption(this.buildTopoOption(mode, state));
-      this.bindTopoInteractions(chart, state, mode);
-      // 重绘 = 回到初始布局 + 1:1 视图，脏标记跟着清掉
+      const layout = info.layout;
+      const posMap = new Map(layout.nodes.map((n) => [n.id, [n.x, n.y]]));
+      const radiusMap = new Map();
+      const isSmall = layout.nodes.length <= TOPO_SMALL_NODES;
+      // 小图且集群还没全部展开（没点过一键展开）→ 连线走「虚线 + 流动光点」；
+      // 点了一键展开 / 节点或连线较多时仍用当前静态实线
+      const flowMode = this.topoFlowEnabled(layout, isSmall);
+      const labelMax = info.labelMax;
+      const nodeModels = layout.nodes.map((n) => {
+        let size = this.topoNodeSize(n.degree, mode, isSmall, info.colGap);
+        if (n.isCluster) {
+          // 集群节点略放大一点，配合圆角方块造型更好辨认（仍不超过列距 56% 防止压线）
+          const cap = Math.max(18, info.colGap * 0.56);
+          size = Math.min(cap, size * 1.16 + 4);
+        }
+        radiusMap.set(n.id, size / 2);
+        return {
+          id: n.id,
+          x: n.x,
+          y: n.y,
+          size,
+          layer: n.layer,
+          inDegree: n.inDegree,
+          outDegree: n.outDegree,
+          isRoot: n.isRoot,
+          isCluster: !!n.isCluster,
+          label: topoNodeLabel(n.displayName || n.id, labelMax).replace(
+            /\n/g,
+            " "
+          ),
+          type: "topo-node",
+        };
+      });
+      // 小图才把 desc 直接画在线上（和以前一样：有一条放不下就整体不直出）
+      const descTexts = this.buildEdgeDescTexts(layout, posMap, radiusMap, isSmall);
+      const edgeModels = layout.edges.map((e, i) => {
+        const long = Math.abs(e.depth) > 1;
+        const style = {
+          stroke: flowMode
+            ? TOPO_COLORS.edgeFlow
+            : long
+            ? TOPO_COLORS.edgeLong
+            : TOPO_COLORS.edge,
+          lineWidth: info.edgeWidth.base,
+          opacity: 1,
+          endArrow: true,
+        };
+        if (flowMode) style.lineDash = TOPO_FLOW_DASH;
+        const item = {
+          id: "topo-edge-" + i,
+          source: e.source,
+          target: e.target,
+          type: "cubic-vertical",
+          desc: e.desc || "",
+          depth: e.depth,
+          back: !!e.back,
+          long,
+          label: descTexts && descTexts[i] ? descTexts[i] : "",
+          style,
+        };
+        if (item.label) {
+          item.labelCfg = {
+            position: "center",
+            style: {
+              fill: TOPO_COLORS.edgeLabel,
+              fontSize: 11,
+              background: {
+                fill: TOPO_COLORS.edgeLabelBg,
+                stroke: TOPO_COLORS.edgeLabelBorder,
+                lineWidth: 1,
+                padding: [2, 5, 2, 5],
+                radius: 4,
+              },
+            },
+          };
+        }
+        return item;
+      });
+
+      registerTopoNode();
+      const W = Math.max(20, el.clientWidth);
+      const H = Math.max(20, el.clientHeight);
+      const graph = new G6.Graph({
+        container: el,
+        width: W,
+        height: H,
+        fitView: false,
+        animate: false,
+        modes: { default: [] },
+        defaultNode: { type: "topo-node" },
+        defaultEdge: { type: "cubic-vertical" },
+        edgeStateStyles: {
+          focusUp: {
+            stroke: TOPO_COLORS.edgeUp,
+            lineWidth: info.edgeWidth.focus,
+            opacity: 1,
+          },
+          focusDown: {
+            stroke: TOPO_COLORS.edgeDown,
+            lineWidth: info.edgeWidth.focus,
+            opacity: 1,
+          },
+          active: {
+            stroke: TOPO_COLORS.edgeActive,
+            lineWidth: info.edgeWidth.focus + 0.6,
+            opacity: 1,
+          },
+          dim: { opacity: 0.08 },
+        },
+      });
+      graph.data({ nodes: nodeModels, edges: edgeModels });
+      graph.render();
+      graph.zoomTo(info.fitZoom);
+      graph.fitCenter();
+
+      const adjIndex = new Map();
+      edgeModels.forEach((e, i) => {
+        [e.source, e.target].forEach((id) => {
+          if (!adjIndex.has(id)) adjIndex.set(id, []);
+          adjIndex.get(id).push(i);
+        });
+      });
+      const edgeLabelIdx = [];
+      edgeModels.forEach((e, i) => {
+        if (e.label) edgeLabelIdx.push(i);
+      });
+      const state = {
+        mode,
+        graph,
+        el,
+        W,
+        H,
+        info,
+        layout,
+        posMap,
+        radiusMap,
+        nodeIds: layout.nodes.map((n) => n.id),
+        nodeInfo: new Map(layout.nodes.map((n) => [n.id, n])),
+        basePos: new Map(layout.nodes.map((n) => [n.id, [n.x, n.y]])),
+        edges: edgeModels,
+        adjIndex,
+        edgeLabelIdx,
+        initialZoom: info.fitZoom,
+        minZoom: Math.min(TOPO_ZOOM_MIN, info.fitZoom * 0.9),
+        isSmall,
+        // 连线「虚线 + 流动光点」开关与动画状态（只有小图且未一键展开时为 true）
+        flowMode,
+        flowDots: [],
+        flowRaf: null,
+        flowStart: 0,
+        // 节点名文本 + 优先显示顺序（按连接数从大到小，hub 先显示）
+        labelTexts: new Map(nodeModels.map((m) => [m.id, m.label])),
+        labelOrder: layout.nodes
+          .slice()
+          .sort(
+            (a, b) =>
+              (b.degree || 0) - (a.degree || 0) || (a.id < b.id ? -1 : 1)
+          )
+          .map((n) => n.id),
+        visibleLabelIds: new Set(),
+        showLabels: false,
+        hoverKey: "",
+        pinned: false,
+        pinKey: "",
+        down: null,
+        drag: null,
+        pan: null,
+        focusNodeStates: new Map(),
+        focusEdgeStates: new Map(),
+        listeners: null,
+      };
+      this._topoStates[mode] = state;
+      this.bindTopoDom(state);
+      this.updateTopoLabels(state);
+      if (flowMode) this.setupTopoFlow(state);
       this.topoDirty[mode] = false;
-      // 重绘后卡片锚点已失效，固定态也一起收掉
       this.clearTopoHover(mode, true);
     },
 
-    // 高亮某个节点的全部相邻连线（nodeId 为空 = 全部恢复）。
-    // echarts 5 的 emphasis.focus:'adjacency' 在 4.x 里不存在（graph 系列的
-    // focusNodeAdjacency 又不受支持，见 buildTopoOption 注释），所以手动做
-    applyTopoFocus(chart, state, nodeId) {
-      this.syncTopoFocus(
-        chart,
-        state,
-        nodeId ? state.adjIndex.get(nodeId) || [] : []
-      );
+    // 是否启用「虚线 + 流动光点」：仅小图（节点 ≤ 14、连线 ≤ 12）且集群还没全部展开
+    // （用户还没点「一键展开」）。点了一键展开 / 节点或链路较多时保持当前静态实线
+    topoFlowEnabled(layout, isSmall) {
+      if (!isSmall || this.allClustersExpanded) return false;
+      const edges = (layout && layout.edges) || [];
+      return edges.length > 0 && edges.length <= TOPO_EDGE_LABEL_MAX_EDGES;
     },
 
-    // 把「要高亮的连线下标」落到图上。
-    // 相邻连线塞进 focus 系列 + 其余连线整体压暗（TOPO_EDGE_DIM，压暗但仍可见），
-    // 高亮的那几条额外加一层更亮的实线 + 光点；一次 setOption 只改几个字段，开销很小
-    syncTopoFocus(chart, state, edgeIdx) {
-      state.focusEdges = edgeIdx;
-      const focusing = edgeIdx.length > 0;
-      const flow = !state.interacting;
-      chart.setOption(
-        {
-          series: [
-            {
-              id: TOPO_EDGE_SERIES,
-              lineStyle: { opacity: focusing ? TOPO_EDGE_DIM : 1 },
+    // 给每条连线挂上「光点 + 两节拖尾」的小圆点，并用 rAF 沿三次贝塞尔曲线推进。
+    // 小图（≤12 条边）每帧整图重绘开销很小；拖拽节点时 posMap 实时更新，光点自动跟随
+    setupTopoFlow(state) {
+      if (!state || !state.flowMode || !state.graph) return;
+      const r =
+        state.mode === "dialog"
+          ? TOPO_FLOW_RADIUS.dialog
+          : TOPO_FLOW_RADIUS.inline;
+      state.flowDots = [];
+      state.edges.forEach((ed, i) => {
+        const item = state.graph.findById(ed.id);
+        if (!item) return;
+        const group = item.getContainer();
+        const shapes = TOPO_FLOW_TRAIL.map((_, ti) =>
+          group.addShape("circle", {
+            attrs: {
+              x: 0,
+              y: 0,
+              r: r * (ti === 0 ? 1 : ti === 1 ? 0.78 : 0.55),
+              fill: TOPO_COLORS.flow,
+              opacity: 0,
             },
-            // 流动光点只在拖拽/缩放时整体让位（那一层是 motionBlur 整层重绘，开着拖拽会顿）；
-            // 高亮连线时其余线条的光点照旧流动，否则整张图像「被关掉了一半」
-            { id: TOPO_FLOW_SERIES, effect: { show: flow } },
-            {
-              id: TOPO_FOCUS_SERIES,
-              data: edgeIdx.map((i) => state.focusItems[i]),
-              effect: { show: flow },
-            },
-          ],
-        },
-        { lazyUpdate: true }
-      );
+            name: "topo-edge-flow",
+          })
+        );
+        state.flowDots.push({ index: i, shapes });
+      });
+      if (!state.flowDots.length) return;
+      state.flowStart =
+        typeof performance !== "undefined" && performance.now
+          ? performance.now()
+          : Date.now();
+      this.stepTopoFlow(state);
     },
 
-    // 画布交互：拖拽节点 / 拖拽平移 / 滚轮缩放 / 悬浮高亮。
-    //
-    // 【平移缩放为什么不用 dataZoom】dataZoom 每移动一次都要重算坐标轴、让四个系列整体
-    // 重绘（61 条 effect 连线还要连光点元素一起重建），鼠标一动就掉帧 —— 这就是弹窗里
-    // 拖拽/缩放发卡的原因。这里改成直接给「系列所在的 zrender 组合」写 transform：
-    // 数据没变、图形元素没重建，只多几次矩阵合成，所以跟手。
-    // echarts 自带的 graph 系列 roam 也是这个原理（本组件用不了 graph，见 buildTopoOption）
-    bindTopoInteractions(chart, state, mode) {
-      const zr = chart.getZr();
-      let drag = null; // 正在拖的节点
-      let pan = null; // 画布平移起点
-      let frame = 0; // 拖拽的帧节流（鼠标事件比屏幕刷新密）
-      let pending = null; // 本帧要落到的节点位置
-
-      // 屏幕坐标 → 未变换的基准坐标（节点位置、连线形状都存的是基准坐标）
-      const toBase = (x, y) => [
-        (x - state.view.x) / state.view.k,
-        (y - state.view.y) / state.view.k,
-      ];
-
-      // 画布的缩放/平移 = 四个系列组合的 transform。
-      // zrender 的变换是 T·S，即「先缩放后平移」，所以屏幕点 = position + scale × 基准点
-      state.applyView = () => {
-        const { x, y, k } = state.view;
-        const attr = { position: [x, y], scale: [k, k] };
-        chart.getModel().getSeries().forEach((m) => {
-          const view = chart.getViewOfSeriesModel(m);
-          if (view && view.group) view.group.attr(attr);
+    stepTopoFlow(state) {
+      if (!state || !state.flowMode || !state.graph) return;
+      const now =
+        typeof performance !== "undefined" && performance.now
+          ? performance.now()
+          : Date.now();
+      const period =
+        state.mode === "dialog"
+          ? TOPO_FLOW_PERIOD.dialog
+          : TOPO_FLOW_PERIOD.inline;
+      const elapsed = now - state.flowStart;
+      for (let k = 0; k < state.flowDots.length; k += 1) {
+        const dot = state.flowDots[k];
+        const ed = state.edges[dot.index];
+        const a = state.posMap.get(ed.source);
+        const b = state.posMap.get(ed.target);
+        const st =
+          (state.focusEdgeStates && state.focusEdgeStates.get(dot.index)) || "";
+        if (!a || !b || st === "dim") {
+          dot.shapes.forEach((s) => s.attr("opacity", 0));
+          continue;
+        }
+        const dx = b[0] - a[0];
+        const dy = b[1] - a[1];
+        const chord = Math.sqrt(dx * dx + dy * dy) || 1;
+        const ra = state.radiusMap.get(ed.source) || 0;
+        const rb = state.radiusMap.get(ed.target) || 0;
+        // 与 G6 cubic-vertical 同一条曲线：控制点在两端点垂直方向上各走一半
+        const c1 = [a[0], a[1] + dy / 2];
+        const c2 = [b[0], b[1] - dy / 2];
+        const tStart = Math.min(0.42, (ra + 2) / chord);
+        const tEnd = 1 - Math.min(0.42, (rb + 2) / chord);
+        const phase =
+          ((elapsed / period + dot.index * TOPO_FLOW_STAGGER) % 1 + 1) % 1;
+        const baseOp = st ? 1 : 0.9;
+        TOPO_FLOW_TRAIL.forEach((lag, ti) => {
+          const p = phase - lag;
+          const shape = dot.shapes[ti];
+          if (!shape) return;
+          if (p < 0) {
+            shape.attr("opacity", 0);
+            return;
+          }
+          const t = tStart + (tEnd - tStart) * p;
+          const u = 1 - t;
+          const x =
+            u * u * u * a[0] +
+            3 * u * u * t * c1[0] +
+            3 * u * t * t * c2[0] +
+            t * t * t * b[0];
+          const y =
+            u * u * u * a[1] +
+            3 * u * u * t * c1[1] +
+            3 * u * t * t * c2[1] +
+            t * t * t * b[1];
+          const op = baseOp * (ti === 0 ? 1 : ti === 1 ? 0.42 : 0.18);
+          shape.attr({ x, y, opacity: op });
         });
-      };
-
-      // 把最新的节点/连线写回图表。all=false 只刷「连线 + 节点」两层：
-      // 拖拽时流动光点那层是 motionBlur 整层重绘，跳过它才跟手（松手后 all=true 补齐）
-      state.refresh = (all) => {
-        const series = [
-          { id: TOPO_EDGE_SERIES, data: state.edgeItems },
-          { id: TOPO_NODE_SERIES, data: state.nodeItems },
-        ];
-        // 线段上的 desc 文字也要跟着拖拽走（位置锚在中点，节点一动中点就变）
-        if (state.edgeLabelItems.length) {
-          series.push({ id: TOPO_EDGE_LABEL_SERIES, data: state.edgeLabelItems });
-        }
-        if (all) {
-          series.push({ id: TOPO_FLOW_SERIES, data: state.edgeItems });
-          series.push({
-            id: TOPO_FOCUS_SERIES,
-            data: state.focusEdges.map((i) => state.focusItems[i]),
-          });
-        }
-        chart.setOption({ series }, { lazyUpdate: true });
-      };
-
-      // 拖拽中的每帧：先把节点位置落到数据上，再刷新（latest wins）
-      const flush = () => {
-        frame = 0;
-        if (!drag || !pending) return;
-        this.writeTopoNodePos(state, drag.id, pending);
-        pending = null;
-        state.refresh(false);
-      };
-
-      // 一次「按下」的记录：用来区分**单击**和拖拽/平移。
-      // 只有按下后几乎没动（<4px）才算单击 —— 拖节点、拖画布都不会误触发固定
-      let down = null;
-
-      const stopInteraction = () => {
-        if (drag) {
-          if (frame) {
-            window.cancelAnimationFrame(frame);
-            frame = 0;
-          }
-          if (pending) {
-            this.writeTopoNodePos(state, drag.id, pending);
-            pending = null;
-          }
-          drag = null;
-          // 松手：把流动光点的数据补齐并恢复光点动画
-          state.refresh(true);
-          this.setTopoInteracting(chart, state, false);
-        }
-        pan = null;
-        zr.setCursorStyle("grab");
-      };
-
-      zr.on("mousedown", (e) => {
-        const [mx, my] = zrEventXY(e);
-        const hit = this.hitTestTopo(state, mx, my);
-        down = { hit, x: mx, y: my, moved: false };
-        if (hit && hit.type === "node") {
-          const p = state.posMap.get(hit.id);
-          const [bx, by] = toBase(mx, my);
-          // 记住鼠标在节点内的偏移：拖起来不会「跳一下」
-          drag = { id: hit.id, dx: bx - p[0], dy: by - p[1], moved: false };
-          // 交互中先关掉流动光点：那一层是 motionBlur 整层重绘，开着拖拽会顿
-          this.setTopoInteracting(chart, state, true);
-        } else {
-          pan = { x: mx, y: my, vx: state.view.x, vy: state.view.y, moved: false };
-        }
-        zr.setCursorStyle("grabbing");
-        // 拖拽画布时不要顺带选中页面文字
-        if (e.event && e.event.preventDefault) e.event.preventDefault();
-      });
-
-      zr.on("mousemove", (e) => {
-        const [mx, my] = zrEventXY(e);
-        // 超过 4px 才算「动了」：拖动时固定住的卡片要立刻松开（不然它停在原地，
-        // 和拖走的节点对不上），而单纯单击不会误判
-        if (down && !down.moved) {
-          if (Math.abs(mx - down.x) > 4 || Math.abs(my - down.y) > 4) {
-            down.moved = true;
-            this.unpinTopoHover();
-          }
-        }
-        if (drag) {
-          const [bx, by] = toBase(mx, my);
-          pending = [bx - drag.dx, by - drag.dy];
-          if (!drag.moved) {
-            drag.moved = true;
-            this.markTopoDirty(mode);
-          }
-          // 鼠标事件的密度高于屏幕刷新率，按帧节流；setOption 走的是同一个 rAF
-          if (!frame) frame = window.requestAnimationFrame(flush);
-          return;
-        }
-        if (pan) {
-          if (!pan.moved) pan.moved = true;
-          state.view.x = pan.vx + (mx - pan.x);
-          state.view.y = pan.vy + (my - pan.y);
-          this.markTopoDirty(mode);
-          state.applyView();
-          return;
-        }
-        // 悬浮：自己做命中测试。命中目标没变就什么都不做 ——
-        // 否则每移动 1px 都会 setOption 一次
-        const hit = this.hitTestTopo(state, mx, my);
-        this.updateTopoHover(chart, state, mode, hit);
-      });
-
-      zr.on("mouseup", () => {
-        // 单击（按下后没动）= 固定 / 取消固定卡片；拖拽和画布平移不算
-        const click = down && !down.moved ? down.hit : null;
-        const isClick = !!(down && !down.moved);
-        stopInteraction();
-        down = null;
-        if (isClick) this.toggleTopoHoverPin(chart, state, mode, click);
-      });
-      zr.on("globalout", () => {
-        // 鼠标离开画布：结束拖拽/平移，但不当成单击
-        stopInteraction();
-        down = null;
-      });
-
-      zr.on("mousewheel", (e) => {
-        const ev = e.event || {};
-        // packet.wheelDelta 就是 zrender 归一化过的 zrDelta（正数=放大），
-        // 拿不到时再退回原始 DOM 事件：wheelDelta 正数放大，deltaY 反之
-        const delta =
-          e.wheelDelta != null
-            ? e.wheelDelta
-            : ev.wheelDelta != null
-            ? ev.wheelDelta
-            : -(ev.deltaY || 0);
-        if (!delta || !state.applyView) return;
-        // 滚轮缩放会带动页面/弹窗滚动，必须拦掉
-        if (ev.preventDefault) ev.preventDefault();
-        const next = Math.max(
-          TOPO_ZOOM_MIN,
-          Math.min(
-            TOPO_ZOOM_MAX,
-            state.view.k * (delta > 0 ? TOPO_ZOOM_STEP : 1 / TOPO_ZOOM_STEP)
-          )
-        );
-        if (next === state.view.k) return;
-        // 以光标为锚点缩放：光标下的那个点不动，才不会「跑掉」
-        const [mx, my] = zrEventXY(e);
-        const ratio = next / state.view.k;
-        state.view.x = mx - (mx - state.view.x) * ratio;
-        state.view.y = my - (my - state.view.y) * ratio;
-        state.view.k = next;
-        this.markTopoDirty(mode);
-        state.applyView();
-        // 缩放后原锚点已经不准了，先收起卡片（固定态也收，位置已失真），
-        // 等下一次移动重新判定
-        this.clearTopoHover(mode, true);
-        state.hoverKey = "";
-      });
+      }
+      state.graph.paint();
+      state.flowRaf = window.requestAnimationFrame(() =>
+        this.stepTopoFlow(state)
+      );
     },
 
-    // 交互中（拖节点 / 平移 / 缩放）先关掉流动光点：它那一层靠 zrender 的 motionBlur
-    // 整层重绘，开着会让每次拖拽都多一层合成；松手后再亮起来
-    setTopoInteracting(chart, state, on) {
-      if (state.interacting === on) return;
-      state.interacting = on;
-      this.syncTopoFocus(chart, state, state.focusEdges);
+    // 按画布尺寸算布局参数（世界坐标 + 初始缩放）
+    // 大图会按连线把同簇节点横向聚拢（minGap），所以布局宽度不是 cols*colGap：
+    // 先探一次宽度反解层距，再按实际宽度算 fitZoom，保证层距在屏幕上是期望值
+    topoLayoutFor(mode, el) {
+      const base = this.topo;
+      if (!base || !base.nodes.length || !el) return null;
+      const W = Math.max(20, el.clientWidth);
+      const H = Math.max(20, el.clientHeight);
+      const { padX, padY } = this.topoPad(mode);
+      const innerW = Math.max(20, W - padX * 2);
+      const innerH = Math.max(20, H - padY * 2);
+      const nodeCount = base.nodes.length;
+      const isSmall = nodeCount <= TOPO_SMALL_NODES;
+      const cols = Math.max(1, base.maxLayerSize);
+      const layers = Math.max(1, base.layerCount);
+      const rows = Math.max(0, layers - 1) + 0.6;
+      // 列距：小图铺满可用宽度（zoom≈1，名字能读）；大图用设计列距 + 最小间距聚拢
+      const colGap = isSmall
+        ? Math.max(TOPO_SMALL_COL_GAP_MIN, innerW / cols)
+        : mode === "dialog"
+        ? TOPO_DIALOG_COL_GAP
+        : TOPO_INLINE_COL_GAP;
+      const minGap = isSmall
+        ? 0
+        : mode === "dialog"
+        ? TOPO_DIALOG_MIN_GAP
+        : TOPO_INLINE_MIN_GAP;
+      const key = [
+        mode,
+        Math.round(colGap),
+        minGap,
+        layers,
+        nodeCount,
+        Math.round(innerW),
+        Math.round(innerH),
+      ].join("|");
+      if (this._topoLayoutKey === key && this._topoLayout) return this._topoLayout;
+      // 先探一次横向宽度（x 只由 colGap/minGap 决定，与层距无关）
+      const probe = buildTopology(this.links, {
+        colGap,
+        layerGap: TOPO_LAYER_GAP_MIN,
+        minGap,
+      });
+      const zoomW = Math.min(1, innerW / Math.max(1, probe.width));
+      // 层间距按屏幕期望值反解：弹窗封顶避免 2~3 层被拉出大片空带
+      const maxGapScreen =
+        mode === "dialog"
+          ? TOPO_LAYER_GAP_SCREEN_DIALOG
+          : TOPO_LAYER_GAP_SCREEN_INLINE;
+      const gapScreen = Math.min(maxGapScreen, innerH / rows);
+      const layerGap = Math.max(
+        TOPO_LAYER_GAP_MIN,
+        gapScreen / Math.max(0.05, zoomW)
+      );
+      const layout =
+        Math.abs(layerGap - TOPO_LAYER_GAP_MIN) < 0.01
+          ? probe
+          : buildTopology(this.links, { colGap, layerGap, minGap });
+      const labelMax = Math.max(
+        8,
+        Math.min(TOPO_LABEL_MAX, Math.floor((colGap - 12) / TOPO_LABEL_CHAR_W))
+      );
+      const bboxW = Math.max(1, layout.width);
+      const bboxH = Math.max(1, layout.height);
+      const fitZoom = Math.max(
+        0.01,
+        Math.min(1, innerW / bboxW, innerH / bboxH)
+      );
+      const edgeWidth = isSmall
+        ? TOPO_EDGE_WIDTH.small
+        : mode === "dialog"
+        ? TOPO_EDGE_WIDTH.dialog
+        : TOPO_EDGE_WIDTH.inline;
+      const res = {
+        layout,
+        isSmall,
+        colGap,
+        layerGap,
+        labelMax,
+        fitZoom,
+        edgeWidth,
+      };
+      this._topoLayoutKey = key;
+      this._topoLayout = res;
+      return res;
     },
 
-    // 命中测试：自己做，不走 echarts 的事件系统 ——
-    // 4.9 的 lines 系列既不给连线元素挂 tooltip 也不支持 item 事件，而「鼠标一动就知道
-    // 命中了谁」是悬浮高亮的前提。统一在「未变换的基准坐标」里算距离：先测节点（节点压在
-    // 连线上，优先命中半径内最近的），再按二次贝塞尔采样测连线。
-    // 几十~几百次浮点运算，比一次 setOption 便宜得多
-    hitTestTopo(state, px, py) {
-      const k = state.view.k;
-      const x = (px - state.view.x) / k;
-      const y = (py - state.view.y) / k;
+    // 节点直径：随连接数增长，但不超过列距的 56%（任何规模都不互相压）
+    topoNodeSize(degree, mode, isSmall, colGap) {
+      const m = isSmall
+        ? TOPO_NODE_SIZE.small
+        : mode === "dialog"
+        ? TOPO_NODE_SIZE.dialog
+        : TOPO_NODE_SIZE.inline;
+      const size = Math.min(
+        m.max,
+        m.min + Math.sqrt(Math.max(0, degree || 0)) * m.k
+      );
+      return Math.max(m.min, Math.min(size, colGap * 0.56));
+    },
+
+    // 小图线上直出的 desc 文本（返回 null = 整体不直出，desc 只走悬浮卡片）
+    buildEdgeDescTexts(layout, posMap, radiusMap, isSmall) {
+      if (!isSmall) return null;
+      const edges = (layout && layout.edges) || [];
+      if (edges.length > TOPO_EDGE_LABEL_MAX_EDGES) return null;
+      const out = {};
+      for (let i = 0; i < edges.length; i += 1) {
+        const e = edges[i];
+        if (!e.desc) continue;
+        const a = posMap.get(e.source);
+        const b = posMap.get(e.target);
+        if (!a || !b) return null;
+        const ra = radiusMap.get(e.source) || 0;
+        const rb = radiusMap.get(e.target) || 0;
+        const len =
+          Math.sqrt(
+            (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])
+          ) -
+          ra -
+          rb;
+        const budget = Math.min(len - TOPO_EDGE_LABEL_PAD, TOPO_EDGE_LABEL_MAX_W);
+        if (budget < TOPO_EDGE_LABEL_MIN_W) return null;
+        out[i] = fitText(e.desc, budget).text;
+      }
+      return out;
+    },
+
+    // 计算当前缩放/位置下「放得下」的节点名集合：
+    //   - 节点名字号屏幕恒定 11px（世界字号 = 11 / zoom），所以放大后间距变大、能容纳更多名字
+    //   - 贪心放置：连接数大的 hub 优先，名字不与已选名字、不与任何节点重叠才显示
+    computeVisibleLabelIds(state, zoom) {
+      if (!zoom || zoom < TOPO_LABEL_SHOW_ZOOM) return new Set();
+      const out = new Set();
+      const boxes = [];
+      const pad = 2 / zoom;
+      const lineH = TOPO_NODE_LABEL_LINE_H / zoom;
+      const dist = TOPO_NODE_LABEL_DISTANCE;
+      const order = state.labelOrder || state.nodeIds;
+      for (let oi = 0; oi < order.length; oi += 1) {
+        const id = order[oi];
+        const p = state.posMap.get(id);
+        if (!p) continue;
+        const r = state.radiusMap.get(id) || 4;
+        const text = (state.labelTexts && state.labelTexts.get(id)) || id;
+        // 屏幕字号恒 11px ⇒ 世界宽度 = 屏幕宽度 / zoom
+        const w = estimateTextWidth(text) / zoom;
+        const top = p[1] + r + dist;
+        const box = {
+          x1: p[0] - w / 2 - pad,
+          x2: p[0] + w / 2 + pad,
+          y1: top - pad,
+          y2: top + lineH + pad,
+        };
+        let hit = false;
+        for (let i = 0; i < boxes.length; i += 1) {
+          const b = boxes[i];
+          if (box.x1 < b.x2 && b.x1 < box.x2 && box.y1 < b.y2 && b.y1 < box.y2) {
+            hit = true;
+            break;
+          }
+        }
+        if (hit) continue;
+        for (let k = 0; k < state.nodeIds.length; k += 1) {
+          const nid = state.nodeIds[k];
+          const np = state.posMap.get(nid);
+          if (!np) continue;
+          const nr = state.radiusMap.get(nid) || 4;
+          if (
+            np[0] + nr > box.x1 &&
+            np[0] - nr < box.x2 &&
+            np[1] + nr > box.y1 &&
+            np[1] - nr < box.y2
+          ) {
+            hit = true;
+            break;
+          }
+        }
+        if (hit) continue;
+        boxes.push(box);
+        out.add(id);
+      }
+      return out;
+    },
+
+    // 缩放 / 重置 / 拖拽后统一刷新节点名：字号按屏幕恒定 11px，显隐按碰撞贪心
+    updateTopoLabels(state) {
+      if (!state || !state.graph) return;
+      const graph = state.graph;
+      const zoom = graph.getZoom() || 1;
+      const fontSize = TOPO_NODE_FONT / zoom;
+      const visible = this.computeVisibleLabelIds(state, zoom);
+      const prev = state.visibleLabelIds || new Set();
+      graph.setAutoPaint(false);
+      state.nodeIds.forEach((id) => {
+        const item = graph.findById(id);
+        if (!item) return;
+        const group = item.getContainer();
+        const label = group
+          .getChildren()
+          .find((s) => s.get("name") === "topo-node-label");
+        if (label) label.attr("fontSize", fontSize);
+        const want = visible.has(id);
+        if (want !== prev.has(id)) {
+          graph.setItemState(item, "show-label", want);
+        }
+      });
+      state.visibleLabelIds = visible;
+      state.showLabels = visible.size > 0;
+      graph.setAutoPaint(true);
+      graph.paint();
+      if (state.mode === "inline" && this.inlineNodeLabels !== state.showLabels) {
+        this.inlineNodeLabels = state.showLabels;
+      }
+    },
+
+    // ---------- 画布交互（自定义命中测试，和原实现同一套手感） ----------
+    onTopoMouseDown(state, e) {
+      if (e.button !== 0) return;
+      const hit = this.hitTestTopo(state, e.clientX, e.clientY);
+      const local = this.topoEventLocal(state, e);
+      state.down = { hit, x: local[0], y: local[1], moved: false };
+      if (hit && hit.type === "node") {
+        const p = state.posMap.get(hit.id);
+        const gp = state.graph.getPointByClient(e.clientX, e.clientY);
+        state.drag = { id: hit.id, dx: p[0] - gp.x, dy: p[1] - gp.y, moved: false };
+        state.pan = null;
+        state.el.style.cursor = "grabbing";
+      } else {
+        state.pan = { x: local[0], y: local[1], moved: false };
+        state.drag = null;
+        state.el.style.cursor = "grabbing";
+      }
+      if (e.preventDefault) e.preventDefault();
+    },
+
+    onTopoMouseMove(state, e) {
+      if (!state || !state.graph) return;
+      const local = this.topoEventLocal(state, e);
+      if (state.down && !state.down.moved) {
+        if (
+          Math.abs(local[0] - state.down.x) > 4 ||
+          Math.abs(local[1] - state.down.y) > 4
+        ) {
+          state.down.moved = true;
+          this.clearTopoHover(state.mode, true);
+        }
+      }
+      if (state.drag) {
+        const gp = state.graph.getPointByClient(e.clientX, e.clientY);
+        const nx = gp.x + state.drag.dx;
+        const ny = gp.y + state.drag.dy;
+        state.posMap.set(state.drag.id, [nx, ny]);
+        const item = state.graph.findById(state.drag.id);
+        if (item) state.graph.updateItem(item, { x: nx, y: ny });
+        // 小图上的 desc 标签跟着节点走
+        if (state.edgeLabelIdx.length) this.refreshTopoEdgeLabels(state, state.drag.id);
+        if (!state.drag.moved) {
+          state.drag.moved = true;
+          this.markTopoDirty(state.mode);
+        }
+        return;
+      }
+      if (state.pan) {
+        const dx = local[0] - state.pan.x;
+        const dy = local[1] - state.pan.y;
+        if (!state.pan.moved) state.pan.moved = true;
+        state.pan.x = local[0];
+        state.pan.y = local[1];
+        state.graph.translate(dx, dy);
+        this.markTopoDirty(state.mode);
+        return;
+      }
+      if (state.pinned) return;
+      const hit = this.hitTestTopo(state, e.clientX, e.clientY);
+      this.updateTopoHover(state, hit);
+    },
+
+    onTopoMouseUp(state, e) {
+      if (!state || !state.down) return;
+      const isClick = !state.down.moved;
+      const click = isClick ? state.down.hit : null;
+      const dragMoved = !!(state.drag && state.drag.moved);
+      state.down = null;
+      state.drag = null;
+      state.pan = null;
+      state.el.style.cursor = "grab";
+      if (isClick) this.toggleTopoHoverPin(state, click);
+      else if (dragMoved) this.updateTopoLabels(state);
+    },
+
+    onTopoMouseLeave(state) {
+      if (!state) return;
+      if (state.drag || state.pan) {
+        state.drag = null;
+        state.pan = null;
+        state.down = null;
+        state.el.style.cursor = "grab";
+      }
+      if (state.pinned) return;
+      state.hoverKey = "";
+      this.showTopoHover(state, null, false);
+      state.el.style.cursor = "grab";
+    },
+
+    onTopoWheel(state, e) {
+      if (!state || !state.graph) return;
+      const ev = e;
+      if (ev.preventDefault) ev.preventDefault();
+      const graph = state.graph;
+      const zoom = graph.getZoom() || 1;
+      const dir = ev.deltaY < 0 ? 1 : ev.deltaY > 0 ? -1 : 0;
+      if (!dir) return;
+      const next = Math.max(
+        state.minZoom,
+        Math.min(
+          TOPO_ZOOM_MAX,
+          zoom * (dir > 0 ? TOPO_ZOOM_STEP : 1 / TOPO_ZOOM_STEP)
+        )
+      );
+      if (next === zoom) return;
+      const local = this.topoEventLocal(state, ev);
+      graph.zoomTo(next, { x: local[0], y: local[1] });
+      this.markTopoDirty(state.mode);
+      this.updateTopoLabels(state);
+      this.clearTopoHover(state.mode, true);
+      state.el.style.cursor = "grab";
+    },
+
+    // 命中测试：先测节点（节点压在连线上，优先命中半径内最近的），再按三次贝塞尔采样测连线
+    hitTestTopo(state, clientX, clientY) {
+      const p = state.graph.getPointByClient(clientX, clientY);
+      const zoom = state.graph.getZoom() || 1;
       let node = null;
-      let nodeDist = Infinity;
-      state.posMap.forEach((p, id) => {
+      let best = Infinity;
+      state.posMap.forEach((pos, id) => {
+        const r = state.radiusMap.get(id) || 4;
         const d = Math.sqrt(
-          (p[0] - x) * (p[0] - x) + (p[1] - y) * (p[1] - y)
+          (pos[0] - p.x) * (pos[0] - p.x) + (pos[1] - p.y) * (pos[1] - p.y)
         );
-        // 命中范围随缩放一起放大：屏幕上始终是「节点外 3px」
-        if (d <= state.radius.get(id) + 3 / k && d < nodeDist) {
-          nodeDist = d;
+        // 命中范围随缩放一起放大：屏幕上始终是「节点外 6px」
+        if (d <= r + 6 / zoom && d < best) {
+          best = d;
           node = id;
         }
       });
       if (node) return { type: "node", id: node };
-      const tol = TOPO_HOVER_TOL / k;
+      const tol = TOPO_HOVER_TOL / zoom;
       let edge = -1;
       let edgeDist = tol;
-      for (let i = 0; i < state.edgeItems.length; i += 1) {
-        const d = this.distToTopoEdge(state.edgeItems[i], x, y);
+      for (let i = 0; i < state.edges.length; i += 1) {
+        const d = this.distToTopoEdge(state, i, p.x, p.y);
         if (d < edgeDist) {
           edgeDist = d;
           edge = i;
@@ -1852,23 +2380,30 @@ export default {
       return edge >= 0 ? { type: "edge", index: edge } : null;
     },
 
-    // 点到一条连线的距离。曲率控制点用的就是 echarts lines 系列的公式
-    // （linesLayout.js：cp = 中点 − 垂直方向 × curveness），采样点才能和画出来的线重合
-    distToTopoEdge(item, x, y) {
-      const a = item.coords[0];
-      const b = item.coords[1];
-      const c = (item.lineStyle && item.lineStyle.curveness) || 0;
-      if (!c) return distToSegment(x, y, a, b);
-      const cx = (a[0] + b[0]) / 2 - (a[1] - b[1]) * c;
-      const cy = (a[1] + b[1]) / 2 - (b[0] - a[0]) * c;
+    // 点到一条连线的距离：按 G6 cubic-vertical 曲线采样
+    distToTopoEdge(state, index, x, y) {
+      const ed = state.edges[index];
+      const a = state.posMap.get(ed.source);
+      const b = state.posMap.get(ed.target);
+      if (!a || !b) return Infinity;
+      const c1 = [a[0], a[1] + (b[1] - a[1]) / 2];
+      const c2 = [b[0], b[1] - (b[1] - a[1]) / 2];
       let best = Infinity;
       let px = a[0];
       let py = a[1];
       for (let i = 1; i <= TOPO_HOVER_STEPS; i += 1) {
         const t = i / TOPO_HOVER_STEPS;
         const u = 1 - t;
-        const qx = u * u * a[0] + 2 * u * t * cx + t * t * b[0];
-        const qy = u * u * a[1] + 2 * u * t * cy + t * t * b[1];
+        const qx =
+          u * u * u * a[0] +
+          3 * u * u * t * c1[0] +
+          3 * u * t * t * c2[0] +
+          t * t * t * b[0];
+        const qy =
+          u * u * u * a[1] +
+          3 * u * u * t * c1[1] +
+          3 * u * t * t * c2[1] +
+          t * t * t * b[1];
         const d = distToSegment(x, y, [px, py], [qx, qy]);
         if (d < best) best = d;
         px = qx;
@@ -1877,136 +2412,221 @@ export default {
       return best;
     },
 
-    // 移动节点：位置数组整颗替换（不原地改），连线的两端引用同步指过去。
-    // 这样「初始位置快照」永远干净，重置视图直接拷回来就行
-    writeTopoNodePos(state, id, xy) {
-      state.posMap.set(id, xy);
-      const ni = state.nodeIndex.get(id);
-      if (ni != null) state.nodeItems[ni].value = xy;
-      const adj = state.adjIndex.get(id);
-      if (!adj) return;
-      adj.forEach((ei) => {
-        const item = state.edgeItems[ei];
-        if (item.source === id) item.coords[0] = xy;
-        else item.coords[1] = xy;
-        const focus = state.focusItems[ei];
-        if (focus) {
-          if (focus.source === id) focus.coords[0] = xy;
-          else focus.coords[1] = xy;
-        }
-        // 挂在这条线段中点的 desc 文字跟着挪（没有就是空间不合适，跳过）。
-        // 整颗替换数据项：echarts 靠 setOption 重建数据列表来重读 item，原地改不一定被重读
-        const li = state.edgeLabelIndex.get(ei);
-        if (li != null) {
-          const prev = state.edgeLabelItems[li];
-          state.edgeLabelItems[li] = {
-            value: this.curveMidpoint(
-              item.coords[0],
-              item.coords[1],
-              item.lineStyle.curveness
-            ),
-            name: prev.name,
-          };
-        }
-      });
+    // 连线中点（世界坐标）：正交折线按弧长取中点；曲线取两端点中点
+    edgeMidpointWorld(state, index) {
+      const ed = state.edges[index];
+      const a = state.posMap.get(ed.source);
+      const b = state.posMap.get(ed.target);
+      if (!a || !b) return [0, 0];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const len = Math.sqrt(dx * dx + dy * dy) || 1;
+      const ra = state.radiusMap.get(ed.source) || 0;
+      const rb = state.radiusMap.get(ed.target) || 0;
+      const sx = a[0] + (dx / len) * ra;
+      const sy = a[1] + (dy / len) * ra;
+      const tx = b[0] - (dx / len) * rb;
+      const ty = b[1] - (dy / len) * rb;
+      return [(sx + tx) / 2, (sy + ty) / 2];
     },
 
-    // 悬浮态。命中目标变了才动图（setOption / 高亮 / 卡片），没变直接返回 ——
-    // 这个方法每次鼠标移动都会调用
-    updateTopoHover(chart, state, mode, hit) {
-      // 卡片被钉住时**完全冻结**：不跟随鼠标、不换目标。
-      // 否则鼠标一动卡片就没了，里面的文字根本选不中（这就是原来不能复制的原因）
-      if (this.topoHover && this.topoHover.pinned && this.topoHover.mode === mode) {
-        return;
-      }
+    // 悬浮态：命中目标变了才动图（setOption / 高亮 / 卡片），没变直接返回
+    updateTopoHover(state, hit) {
+      if (state.pinned) return;
       const key = this.topoHoverKey(hit);
       if (key === state.hoverKey) return;
       state.hoverKey = key;
-      this.showTopoHover(chart, state, mode, hit);
+      this.showTopoHover(state, hit, false);
     },
 
-    // 命中目标的稳定标识：节点用 id，连线用下标，没命中给空串
     topoHoverKey(hit) {
       if (!hit) return "";
       return hit.type + ":" + (hit.type === "node" ? hit.id : hit.index);
     },
 
-    // 生成并展示悬浮卡片（内容 + 定位 + 图形高亮）。
-    // pin=true 时卡片带固定标记，之后不再跟随鼠标（单击固定走这里）
-    showTopoHover(chart, state, mode, hit, pin) {
-      const el =
-        mode === "dialog" ? this.$refs.topoDialogChart : this.$refs.linkChart;
+    // 生成并展示悬浮卡片（内容 + 定位 + 图形高亮）。pin=true 表示固定态
+    showTopoHover(state, hit, pin) {
       if (!hit) {
-        chart.dispatchAction({ type: "downplay", seriesId: TOPO_NODE_SERIES });
-        this.applyTopoFocus(chart, state, "");
-        this.clearTopoHover(mode);
-        zrSetCursor(chart, "grab");
+        this.applyTopoFocus(state, null);
+        this.clearTopoHover(state.mode);
+        state.el.style.cursor = "grab";
         return;
       }
+      this.applyTopoFocus(state, hit);
       if (hit.type === "node") {
-        const i = state.nodeIndex.get(hit.id);
-        const node = state.nodeItems[i] || {};
-        // 节点自身提亮（emphasis 状态：更亮的渐变 + 白描边 + 文字常显）
-        chart.dispatchAction({ type: "downplay", seriesId: TOPO_NODE_SERIES });
-        chart.dispatchAction({
-          type: "highlight",
-          seriesId: TOPO_NODE_SERIES,
-          dataIndex: i,
-        });
-        this.applyTopoFocus(chart, state, hit.id);
+        const info = state.nodeInfo.get(hit.id) || {};
         const meta = [];
-        if (typeof node.layer === "number") meta.push("第 " + (node.layer + 1) + " 层");
-        meta.push("上游 " + node.inDegree + " · 下游 " + node.outDegree);
-        if (node.isRoot) meta.push("入口节点");
-        this.topoHover = this.placeTopoHover(
-          mode,
-          el,
+        let members = [];
+        if (info.isCluster) {
+          const list = Array.isArray(info.clusterMembers)
+            ? info.clusterMembers
+            : [];
+          // 悬浮（未固定）只显示紧凑信息，避免大卡片挡住图；点击固定后才展开完整成员名单
+          members = pin ? list.slice() : [];
+          meta.push(
+            pin
+              ? "集群节点 · 包含 " + list.length + " 个节点"
+              : "集群节点 · 包含 " + list.length + " 个节点 · 点击查看"
+          );
+          if (typeof info.layer === "number") {
+            meta.push("第 " + (info.layer + 1) + " 层");
+          }
+        } else {
+          if (typeof info.layer === "number") {
+            meta.push("第 " + (info.layer + 1) + " 层");
+          }
+          meta.push(
+            "上游 " + (info.inDegree || 0) + " · 下游 " + (info.outDegree || 0)
+          );
+          if (info.isRoot) meta.push("入口节点");
+        }
+        const p = state.posMap.get(hit.id);
+        const anchor = this.topoHoverAnchor(
           state,
-          state.posMap.get(hit.id),
-          { title: hit.id, meta, desc: "", pinned: !!pin }
+          p,
+          this.topoNodeOuterRadius(state, hit.id)
         );
-        zrSetCursor(chart, "move");
+        this.topoHover = this.placeTopoHover(
+          state,
+          p,
+          {
+            title: info.displayName || hit.id,
+            meta,
+            desc: "",
+            members,
+            pinned: !!pin,
+          },
+          anchor
+        );
+        this.refineTopoHoverPosition(this.topoHover);
+        state.el.style.cursor = "move";
         return;
       }
-      // 连线：只点亮这一条，其余压暗
-      const item = state.edgeItems[hit.index];
-      chart.dispatchAction({ type: "downplay", seriesId: TOPO_NODE_SERIES });
-      this.syncTopoFocus(chart, state, [hit.index]);
+      const ed = state.edges[hit.index];
       const meta = [];
-      if (Math.abs(item.depth || 0) > 1) meta.push("跨 " + Math.abs(item.depth) + " 层");
+      if (Math.abs(ed.depth || 0) > 1) meta.push("跨 " + Math.abs(ed.depth) + " 层");
+      const srcInfo = state.nodeInfo.get(ed.source) || {};
+      const dstInfo = state.nodeInfo.get(ed.target) || {};
+      const mid = this.edgeMidpointWorld(state, hit.index);
+      const anchor = this.topoHoverAnchor(state, mid, 0);
       this.topoHover = this.placeTopoHover(
-        mode,
-        el,
         state,
-        this.topoEdgeMidpoint(item),
+        mid,
         {
-          title: item.source + " → " + item.target,
+          title:
+            (srcInfo.displayName || ed.source) +
+            " → " +
+            (dstInfo.displayName || ed.target),
           meta,
           // 后端给了 desc 才显示，没给就是空串（模板里整段不出现）
-          desc: item.desc ? String(item.desc) : "",
+          desc: ed.desc ? String(ed.desc) : "",
           pinned: !!pin,
-        }
+        },
+        anchor
       );
-      zrSetCursor(chart, "pointer");
+      this.refineTopoHoverPosition(this.topoHover);
+      state.el.style.cursor = "pointer";
     },
 
-    // 单击命中目标 = 固定 / 取消固定卡片。
-    // 固定后卡片接收鼠标事件，里面的文字可以选中、可以点复制按钮
-    toggleTopoHoverPin(chart, state, mode, hit) {
+    // 高亮命中目标：节点 → 上游（入边）琥珀 / 下游（出边）青蓝，其余整体淡出。
+    // 用「状态 diff」只改动真正变化的元素（A→B 切换时绝大多数元素本来就该保持 dim），
+    // 大图（125 节点 / 275 边）悬浮切换才不会卡
+    applyTopoFocus(state, hit) {
+      const graph = state.graph;
+      const prevNodes = state.focusNodeStates || new Map();
+      const prevEdges = state.focusEdgeStates || new Map();
+      const nextNodes = new Map();
+      const nextEdges = new Map();
+      state.nodeIds.forEach((id) => nextNodes.set(id, ""));
+      state.edges.forEach((ed, i) => nextEdges.set(i, ""));
+      if (hit) {
+        if (hit.type === "node") {
+          const id = hit.id;
+          const lit = new Set([id]);
+          const adj = state.adjIndex.get(id) || [];
+          adj.forEach((ei) => {
+            const ed = state.edges[ei];
+            lit.add(ed.source);
+            lit.add(ed.target);
+          });
+          state.nodeIds.forEach((nid) => {
+            if (nid === id) nextNodes.set(nid, "focus");
+            else if (!lit.has(nid)) nextNodes.set(nid, "dim");
+          });
+          state.edges.forEach((ed, i) => {
+            if (ed.source === id) nextEdges.set(i, "focusDown");
+            else if (ed.target === id) nextEdges.set(i, "focusUp");
+            else nextEdges.set(i, "dim");
+          });
+        } else {
+          const idx = hit.index;
+          const ed = state.edges[idx];
+          state.nodeIds.forEach((nid) => {
+            nextNodes.set(
+              nid,
+              nid === ed.source || nid === ed.target ? "focus" : "dim"
+            );
+          });
+          state.edges.forEach((m, i) =>
+            nextEdges.set(i, i === idx ? "active" : "dim")
+          );
+        }
+      }
+      let changed = false;
+      graph.setAutoPaint(false);
+      state.nodeIds.forEach((nid) => {
+        const prev = prevNodes.get(nid) || "";
+        const next = nextNodes.get(nid) || "";
+        if (prev === next) return;
+        changed = true;
+        const item = graph.findById(nid);
+        if (!item) return;
+        if (prev) graph.setItemState(item, prev, false);
+        if (next) graph.setItemState(item, next, true);
+      });
+      state.edges.forEach((ed, i) => {
+        const prev = prevEdges.get(i) || "";
+        const next = nextEdges.get(i) || "";
+        if (prev === next) return;
+        changed = true;
+        const item = graph.findById(ed.id);
+        if (!item) return;
+        if (prev) graph.setItemState(item, prev, false);
+        if (next) graph.setItemState(item, next, true);
+      });
+      state.focusNodeStates = nextNodes;
+      state.focusEdgeStates = nextEdges;
+      graph.setAutoPaint(true);
+      if (changed) graph.paint();
+    },
+
+    // 单击命中目标 = 固定 / 取消固定卡片（固定期间冻结悬浮）
+    toggleTopoHoverPin(state, hit) {
       const key = this.topoHoverKey(hit);
       const cur = this.topoHover;
-      if (cur && cur.pinned && cur.mode === mode && cur.pinKey === key) {
+      if (cur && cur.pinned && cur.mode === state.mode && cur.pinKey === key) {
         this.unpinTopoHover();
         return;
       }
       if (!hit) {
         this.unpinTopoHover();
+        state.pinned = false;
+        state.pinKey = "";
+        state.hoverKey = "";
+        this.applyTopoFocus(state, null);
+        if (this.topoHover && this.topoHover.mode === state.mode) {
+          this.topoHover = null;
+        }
+        state.el.style.cursor = "grab";
         return;
       }
-      // 强制重算一次卡片（hoverKey 清掉，避免被「没变就返回」挡掉）
       state.hoverKey = "";
-      this.showTopoHover(chart, state, mode, hit, true);
-      if (this.topoHover) this.topoHover.pinKey = key;
+      state.pinned = true;
+      this.showTopoHover(state, hit, true);
+      if (this.topoHover) {
+        this.topoHover.pinKey = key;
+        state.pinKey = key;
+      }
     },
 
     // Esc 取消固定（卡片里是可复制的文字，按 Esc 收起来符合预期）
@@ -2019,19 +2639,26 @@ export default {
     unpinTopoHover() {
       const cur = this.topoHover;
       if (!cur || !cur.pinned) return;
+      const state = this._topoStates && this._topoStates[cur.mode];
+      if (state) {
+        state.pinned = false;
+        state.pinKey = "";
+        state.hoverKey = "";
+        this.applyTopoFocus(state, null);
+        state.el.style.cursor = "grab";
+      }
       this.topoHover = null;
-      Object.keys(this._topoStates || {}).forEach((m) => {
-        const st = this._topoStates[m];
-        if (st) st.hoverKey = "";
-      });
     },
 
-    // 复制卡片内容（标题 + 指标 + 描述）。
+    // 复制卡片内容（标题 + 指标 + 描述 + 集群包含节点）
     copyTopoHover(card) {
       if (!card) return;
       const lines = [card.title];
       if (card.meta && card.meta.length) lines.push(card.meta.join(" · "));
       if (card.desc) lines.push(card.desc);
+      if (card.members && card.members.length) {
+        lines.push("包含节点：" + card.members.join("、"));
+      }
       this.copyPlainText(lines.join("\n"));
     },
 
@@ -2065,585 +2692,157 @@ export default {
       }
     },
 
-    // 二次贝塞尔 t=0.5 的中点（连线上的 desc 文字、悬浮卡片都锚在这里）。
-    // 曲率公式和 echarts lines 系列的 cp 算法一致，所以文字正好压在画出来的线上
-    curveMidpoint(a, b, c) {
-      if (!c) return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-      const cx = (a[0] + b[0]) / 2 - (a[1] - b[1]) * c;
-      const cy = (a[1] + b[1]) / 2 - (b[0] - a[0]) * c;
-      return [(a[0] + 2 * cx + b[0]) / 4, (a[1] + 2 * cy + b[1]) / 4];
+    // 锚点在画布内的屏幕包围盒：节点传外轮廓半径（世界单位），连线传 0 表示点锚
+    topoHoverAnchor(state, worldPos, radiusWorld) {
+      const client = state.graph.getClientByPoint(worldPos[0], worldPos[1]);
+      const rect = state.el.getBoundingClientRect();
+      const ax = client.x - rect.left;
+      const ay = client.y - rect.top;
+      const zoom = state.graph.getZoom() || 1;
+      const r = Math.max(0, radiusWorld || 0) * zoom;
+      return {
+        ax,
+        ay,
+        left: ax - r,
+        right: ax + r,
+        top: ay - r,
+        bottom: ay + r,
+      };
     },
 
-    // 连线中点（屏幕坐标）
-    topoEdgeMidpoint(item) {
-      return this.curveMidpoint(
-        item.coords[0],
-        item.coords[1],
-        (item.lineStyle && item.lineStyle.curveness) || 0
+    // 节点外轮廓半径（世界单位）：radiusMap 是节点半径，root 节点还有一圈外环
+    topoNodeOuterRadius(state, id) {
+      const radius = state.radiusMap.get(id) || 4;
+      return radius + Math.max(3, radius * 0.28);
+    },
+
+    // 按「锚点包围盒 + 固定间距」算卡片位置：优先上方 → 下方 → 右侧/左侧 → 夹取兜底。
+    // 上下/左右都按完整卡片尺寸避让，保证卡片不压到节点本身
+    computeHoverPos(anchor, cw, ch, W, H) {
+      const gap = TOPO_HOVER_GAP;
+      const pad = 8;
+      const maxLeft = Math.max(pad, W - cw - pad);
+      const maxTop = Math.max(pad, H - ch - pad);
+      let left = Math.round(anchor.ax - cw / 2);
+      left = Math.max(pad, Math.min(maxLeft, left));
+      // 1) 上方：卡片底边 = 节点顶边 - 固定间距
+      const aboveTop = Math.round(anchor.top - gap - ch);
+      if (aboveTop >= pad) return { left, top: aboveTop };
+      // 2) 下方：卡片顶边 = 节点底边 + 固定间距
+      const belowTop = Math.round(anchor.bottom + gap);
+      if (belowTop <= maxTop) return { left, top: belowTop };
+      // 3) 右侧 / 左侧：卡片边 = 节点边 + 固定间距，垂直方向居中并夹在画布内
+      const sideTop = Math.max(
+        pad,
+        Math.min(maxTop, Math.round(anchor.ay - ch / 2))
       );
+      const rightLeft = Math.round(anchor.right + gap);
+      if (rightLeft <= maxLeft) return { left: rightLeft, top: sideTop };
+      const leftLeft = Math.round(anchor.left - gap - cw);
+      if (leftLeft >= pad) return { left: leftLeft, top: sideTop };
+      // 4) 画布实在放不下（极小画布）：退回上下夹取
+      return {
+        left,
+        top: Math.max(
+          pad,
+          Math.min(maxTop, aboveTop >= pad ? aboveTop : belowTop)
+        ),
+      };
     },
 
-    // 线段上直出 desc 的判定 + 排版计划。返回 null = 不直出（desc 退回悬浮卡片）。
-    // 两层判定，任何一层不过就**整体**不画 —— 半张图的线上有字、半张没有，
-    // 比统一不给更容易让人以为图坏了：
-    //   1. 密度：节点 ≤14 且线段 ≤12（十几个节点的图上到处挂文字等于糊成一片）
-    //   2. 每条带 desc 的线段都放得下至少 TOPO_EDGE_LABEL_MIN_W 宽的文字
-    // 通过后各画各的：**长线多画几个字、短线少画几个字**，上限 TOPO_EDGE_LABEL_MAX_W ——
-    // desc 很长时按线段实际宽度截断（末尾 …），全文始终能在悬浮卡片里看到。
-    // 文字就摆在线段中点、横着画（不转不偏移），这是这个页面一贯的形式
-    edgeLabelPlans(topo, posMap) {
-      const edges = (topo && topo.edges) || [];
-      const nodes = (topo && topo.nodes) || [];
-      const descEdges = edges
-        .map((e, i) => ({ e, i }))
-        .filter(({ e }) => e.desc);
-      if (!descEdges.length) return null;
-      if (nodes.length > TOPO_EDGE_LABEL_MAX_NODES) return null;
-      if (edges.length > TOPO_EDGE_LABEL_MAX_EDGES) return null;
-      const plans = [];
-      for (let k = 0; k < descEdges.length; k += 1) {
-        const e = descEdges[k].e;
-        const a = posMap.get(e.source);
-        const b = posMap.get(e.target);
-        if (!a || !b) return null;
-        // 线段实际能用来放文字的宽度（扣掉两端留给节点的空白）
-        const len = Math.sqrt(
-          (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])
-        );
-        const budget = Math.min(len - TOPO_EDGE_LABEL_PAD, TOPO_EDGE_LABEL_MAX_W);
-        if (budget < TOPO_EDGE_LABEL_MIN_W) return null;
-        const fitted = fitText(e.desc, budget);
-        plans.push({
-          edge: descEdges[k].i,
-          text: fitted.text,
-          truncated: fitted.truncated,
-          center: this.curveMidpoint(a, b, e.curveness),
-        });
-      }
-      return plans;
-    },
-
-    // 线段上的 desc 标签数据项：位置就是线段中点（canvas 像素坐标），
-    // 拖拽节点时位置要跟着重算，所以和 edgeItems 一样存进 state
-    buildEdgeLabelItems(topo, posMap) {
-      const items = [];
-      const index = new Map(); // 连线下标 → 标签项下标（拖拽时按连线找标签）
-      const plans = this.edgeLabelPlans(topo, posMap);
-      if (!plans) return { items, index };
-      plans.forEach((p) => {
-        index.set(p.edge, items.length);
-        items.push({
-          value: p.center,
-          // 文字就是 desc（截断版），formatter 直接取 name
-          name: p.text,
-        });
-      });
-      return { items, index };
-    },
-
-    // 页面内小图要不要**常显**节点名：把每个名字按「节点正下方居中」摆成一块矩形，
-    // 两两不重叠、也不压到别的节点上，才算「空间够」。
-    // 节点 / 线段少的时候名字自然放得下；密了必然互相压，那时候还是退回「悬浮才显示」。
-    // 纯几何判定（posMap 已经是画布像素坐标，和最终渲染同一套尺度），和画布大小无关
-    inlineLabelsFit(topo, posMap, labelMax) {
-      const nodes = (topo && topo.nodes) || [];
-      if (!nodes.length) return false;
-      const r = this.topoNodeMetrics("inline").baseSize / 2;
-      const half = TOPO_INLINE_LABEL_GAP / 2;
-      const boxes = [];
-      for (let i = 0; i < nodes.length; i += 1) {
-        const p = posMap.get(nodes[i].id);
-        if (!p) return false;
-        const text = topoNodeLabel(nodes[i].id, labelMax);
-        const lines = text.split("\n");
-        let w = 0;
-        for (let k = 0; k < lines.length; k += 1) {
-          w = Math.max(w, estimateTextWidth(lines[k]));
-        }
-        const top = p[1] + r + TOPO_NODE_LABEL_DISTANCE;
-        boxes.push({
-          x1: p[0] - w / 2 - half,
-          x2: p[0] + w / 2 + half,
-          y1: top - half,
-          y2: top + lines.length * TOPO_NODE_LABEL_LINE_H + half,
-        });
-      }
-      // 名字之间不能压
-      for (let i = 0; i < boxes.length; i += 1) {
-        for (let j = i + 1; j < boxes.length; j += 1) {
-          const a = boxes[i];
-          const b = boxes[j];
-          if (a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2) {
-            return false;
-          }
-        }
-      }
-      // 名字也不能压到任何一个节点上（自己的节点在名字上方，不会误判）
-      for (let i = 0; i < boxes.length; i += 1) {
-        const b = boxes[i];
-        for (let k = 0; k < nodes.length; k += 1) {
-          const p = posMap.get(nodes[k].id);
-          if (p[0] + r > b.x1 && p[0] - r < b.x2 && p[1] + r > b.y1 && p[1] - r < b.y2) {
-            return false;
-          }
-        }
-      }
-      return true;
-    },
-
-    // 卡片定位：贴在被悬浮的元素上方，容器内放不下就翻到下方，最后整体夹在容器内。
-    // 宽度按卡片最大宽度（268px）估，高度按行数估 —— 只影响贴边时的偏移量
-    placeTopoHover(mode, el, state, anchor, content) {
-      const k = state.view.k;
-      const ax = anchor[0] * k + state.view.x;
-      const ay = anchor[1] * k + state.view.y;
-      const W = (el && el.clientWidth) || 320;
-      const H = (el && el.clientHeight) || 240;
+    // 卡片定位：先按估算尺寸落位，下一帧再按真实 DOM 尺寸校正（见 refineTopoHoverPosition）
+    placeTopoHover(state, anchorWorld, content, anchor) {
+      const W = state.el.clientWidth || state.W || 320;
+      const H = state.el.clientHeight || state.H || 240;
       const CW = 268;
+      const members = Array.isArray(content.members) ? content.members : [];
       // 行数 = 标题 1 + 底部提示 1 + meta 1 + desc（按每行 20 字估，最多 3 行）
+      // + 集群节点的成员区（标题 1 行 + 最多显示 5 行，超出在卡片内滚动）
       const rows =
         2 +
         (content.meta.length ? 1 : 0) +
-        (content.desc ? Math.min(3, Math.ceil(content.desc.length / 20)) : 0);
+        (content.desc ? Math.min(3, Math.ceil(content.desc.length / 20)) : 0) +
+        (members.length ? 1 + Math.min(5, members.length) : 0);
       const CH = 16 + rows * 19;
-      let left = Math.round(ax - CW / 2);
-      left = Math.max(8, Math.min(W - CW - 8, left));
-      let top = Math.round(ay - CH - 16);
-      if (top < 8) top = Math.round(ay + 18);
-      top = Math.max(8, Math.min(H - CH - 8, top));
+      const a = anchor || this.topoHoverAnchor(state, anchorWorld, 0);
+      const pos = this.computeHoverPos(a, CW, CH, W, H);
       return {
-        mode,
-        left,
-        top,
+        mode: state.mode,
+        left: pos.left,
+        top: pos.top,
+        // 锚点包围盒（屏幕坐标）：卡片尺寸变化时按它重新算固定间距
+        anchor: a,
         title: content.title,
         meta: content.meta,
         desc: content.desc,
+        members,
         // 固定标记与固定目标（键存在就声明成响应式，后面改值才生效）
         pinned: !!content.pinned,
         pinKey: "",
       };
     },
 
+    // 卡片渲染后用真实宽高再算一次位置：标题换行 / 成员名单展开后高度和估算不同，
+    // 必须按真实尺寸校正，才能保证卡片与节点外轮廓之间始终是固定间距、不压节点
+    refineTopoHoverPosition(card) {
+      this.$nextTick(() => {
+        if (!card || this.topoHover !== card) return;
+        const el = this.$refs.topoHoverCard;
+        const state = this._topoStates && this._topoStates[card.mode];
+        if (!el || !state || !state.el) return;
+        const rect = el.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const W = state.el.clientWidth || state.W || 320;
+        const H = state.el.clientHeight || state.H || 240;
+        const pos = this.computeHoverPos(
+          card.anchor,
+          rect.width,
+          rect.height,
+          W,
+          H
+        );
+        if (pos.left !== card.left) card.left = pos.left;
+        if (pos.top !== card.top) card.top = pos.top;
+      });
+    },
+
     markTopoDirty(mode) {
       if (!this.topoDirty[mode]) this.topoDirty[mode] = true;
     },
 
-    // 收起悬浮卡片。force=false 时**不动固定住的卡片** ——
-    // 鼠标移开就清空的话，固定态等于没固定（文字还是选不中）。
-    // 换组件 / 重绘 / 重置视图这些「卡片内容已失效」的场景传 force=true
+    // 收起悬浮卡片。force=false 时不动固定态；换组件 / 重绘 / 缩放平移传 force=true
     clearTopoHover(mode, force) {
-      if (!this.topoHover || this.topoHover.mode !== mode) return;
-      if (this.topoHover.pinned && !force) return;
-      this.topoHover = null;
-    },
-
-    // 单条连线（lines 系列的数据项）。
-    // 曲率只能逐条给（方向不同曲率符号不同）；颜色/线型/透明度走系列级配置，
-    // 这样悬浮时可以只改系列级 opacity 就整体压暗，不用重建整个 data
-    buildEdgeItem(e, highlight, posMap) {
-      const a = posMap.get(e.source);
-      const b = posMap.get(e.target);
-      // 跨多层的「跳线」用更淡的颜色：它们是骨架之外的补充关系，
-      // 让相邻层之间的瀑布主线更清楚
-      const long = Math.abs(e.depth) > 1;
-      const item = {
-        name: e.source + " → " + e.target,
-        source: e.source,
-        target: e.target,
-        // 悬浮连线时展示的附加信息（后端有就带上，没有就是空）
-        desc: e.desc || "",
-        depth: e.depth,
-        coords: [a, b],
-        lineStyle: { curveness: e.curveness },
-      };
-      if (!highlight) {
-        item.lineStyle.color = long ? TOPO_COLORS.edge : TOPO_COLORS.edgeStrong;
+      const state = this._topoStates && this._topoStates[mode];
+      if (state && state.pinned && !force) return;
+      if (state) {
+        state.pinned = false;
+        state.pinKey = "";
+        state.hoverKey = "";
+        this.applyTopoFocus(state, null);
       }
-      return item;
+      if (this.topoHover && this.topoHover.mode === mode) this.topoHover = null;
     },
 
-    // 画布内边距。弹窗里有缩放/平移，留白可以大一些；页面内的小图贴边，别浪费空间
+    // 小图里 desc 标签跟着被拖动的节点走
+    refreshTopoEdgeLabels(state, nodeId) {
+      if (!state.edgeLabelIdx || !state.edgeLabelIdx.length) return;
+      state.edgeLabelIdx.forEach((ei) => {
+        const m = state.edges[ei];
+        if (nodeId && m.source !== nodeId && m.target !== nodeId) return;
+        const item = state.graph.findById(m.id);
+        if (item) state.graph.updateItem(item, { label: m.label });
+      });
+    },
+
+    // 画布内边距。弹窗里留白大一些；页面内的小图贴边，别浪费空间
     topoPad(mode) {
       return mode === "dialog"
         ? { padX: 46, padY: 40 }
         : { padX: 18, padY: 16 };
     },
 
-    // 按画布宽高比重建布局：世界坐标是等比映射到画布的，
-    // 只有让「世界宽高比 ≈ 画布宽高比」才能把画布用满 —— 否则窄高的小图上下留白、
-    // 宽扁的弹窗左右留白，而且节点文字会挤在一起（文字是像素尺寸，不跟着缩放）。
-    // buildTopology 里：世界宽 = 层内最大节点数 × colGap，世界高 = (层数-0.4) × layerGap，
-    // 所以先按宽高比解出 colGap：
-    //   worldW / worldH = innerW / innerH  ⇒  colGap = layerGap·(layerCount-0.4)·innerW / (innerH·maxLayerSize)
-    // 生产网真实数据是「2 层 × 20 多个节点」的扇形，解出来远小于下限、会被夹住 ——
-    // 这时水平方向已经没有余量了，就反过来把 layerGap 撑开补上比例差：
-    // 层间距变大只是让上下更松，不会压字，总比缩成贴在顶部的一条横线好。
-    topoLayoutFor(mode, el) {
-      const base = this.topo;
-      if (!base || !base.nodes.length || !el) return base;
-      const { padX, padY } = this.topoPad(mode);
-      const innerW = Math.max(20, el.clientWidth - padX * 2);
-      const innerH = Math.max(20, el.clientHeight - padY * 2);
-      const cols = Math.max(1, base.maxLayerSize);
-      // 世界高 = (层数-1)·layerGap + 0.6·layerGap
-      const rows = Math.max(0, base.layerCount - 1) + 0.6;
-      const aspect = innerW / innerH;
-      const colGap = Math.max(
-        TOPO_COL_GAP_MIN,
-        Math.min(TOPO_COL_GAP_MAX, (TOPO_LAYER_GAP * rows * aspect) / cols)
-      );
-      // 要让世界宽高比等于画布宽高比，世界高得是 世界宽 / aspect；
-      // 只放大不缩小 —— 层间距小于基准值会把上下两层压到一起。
-      // 上面 colGap 被夹到下限时这条一定大于基准值（比例差得靠层间距补），
-      // 被夹到上限（层多列少的瘦高图）时才会落到基准值，此时左右留白是正常的
-      const layerGap = Math.max(
-        TOPO_LAYER_GAP,
-        (cols * colGap) / (rows * aspect)
-      );
-      const key =
-        mode +
-        "|" +
-        Math.round(colGap) +
-        "|" +
-        Math.round(layerGap) +
-        "|" +
-        base.layerCount;
-      if (this._topoLayoutKey === key && this._topoLayout) return this._topoLayout;
-      const next = buildTopology(this.links, {
-        colGap,
-        layerGap,
-      });
-      this._topoLayoutKey = key;
-      this._topoLayout = next;
-      return next;
-    },
-
-    // 世界坐标 → 画布像素（等比缩放 + 居中），并把节点数据项、连线和
-    // 「节点 → 相邻连线下标」一次算好：悬浮高亮/拖拽时直接用现成的数据项，
-    // 不用重新过滤、换算、重建option
-    topoState(mode, el, topo) {
-      const { padX, padY } = this.topoPad(mode);
-      const W = Math.max(20, el.clientWidth);
-      const H = Math.max(20, el.clientHeight);
-      const innerW = Math.max(20, W - padX * 2);
-      const innerH = Math.max(20, H - padY * 2);
-      const scale = Math.min(
-        innerW / Math.max(1, topo.width),
-        innerH / Math.max(1, topo.height)
-      );
-      const offX = padX + (innerW - topo.width * scale) / 2;
-      const offY = padY + (innerH - topo.height * scale) / 2;
-      const worldLeft = topo.centerX - topo.width / 2;
-      const worldTop = topo.centerY - topo.height / 2;
-      const posMap = new Map(
-        topo.nodes.map((n) => [
-          n.id,
-          [offX + (n.x - worldLeft) * scale, offY + (n.y - worldTop) * scale],
-        ])
-      );
-      const adjIndex = new Map();
-      topo.edges.forEach((e, i) => {
-        [e.source, e.target].forEach((id) => {
-          if (!adjIndex.has(id)) adjIndex.set(id, []);
-          adjIndex.get(id).push(i);
-        });
-      });
-      const { baseSize } = this.topoNodeMetrics(mode);
-      const isDialog = mode === "dialog";
-      // 线段上的 desc 文字（空间够才建，否则 desc 只走悬浮卡片）
-      const edgeLabels = this.buildEdgeLabelItems(topo, posMap);
-      // 弹窗里文字常显，同一层节点挨得太近就会互相压成一条黑线
-      // （生产网数据一层 20 多个节点，屏幕列距只有 40~70 像素，而名字有 90 像素宽）。
-      // 两个办法一起用：文字上下交错（相邻节点错开一个字高），
-      // 再按实际列距反算最多能画几个字 —— 挤不下就截短，宁可少两个字也不要压字。
-      // 文字是跟着画布一起缩放的，缩放/平移后比例不变，所以按初始视图算一次就够
-      const colGapWorld = topo.width / Math.max(1, topo.maxLayerSize);
-      const labelPitch = colGapWorld * scale;
-      const staggerLabels =
-        isDialog && labelPitch < TOPO_LABEL_MAX_DIALOG * TOPO_LABEL_CHAR_W;
-      // 交错后相邻的同类文字隔开两个列距；不交错就只有一列距
-      const labelRoom = labelPitch * (staggerLabels ? 2 : 1);
-      const labelMax = isDialog
-        ? Math.max(
-            TOPO_LABEL_MIN_DIALOG,
-            Math.min(
-              TOPO_LABEL_MAX_DIALOG,
-              Math.floor((labelRoom - 8) / TOPO_LABEL_CHAR_W)
-            )
-          )
-        : TOPO_LABEL_MAX;
-      // 小图里节点名要不要常显（弹窗里一直常显）：摆成矩形两两不压就常显，
-      // 压上了还是退回「悬浮才显示」—— 名字本身不用截，判定用的是真正画出来的那串
-      const showNodeLabels =
-        isDialog || this.inlineLabelsFit(topo, posMap, labelMax);
-      const nodeItems = topo.nodes.map((n) => ({
-        id: n.id,
-        name: n.id,
-        // 交错显示时的文字位置（不交错就沿用系列默认的 bottom）
-        label: staggerLabels
-          ? {
-              position:
-                Math.abs(Math.round(n.x / colGapWorld)) % 2 ? "top" : "bottom",
-            }
-          : undefined,
-        // 拖拽时改的就是这个坐标（整颗替换，见 writeTopoNodePos）
-        value: posMap.get(n.id),
-        layer: n.layer,
-        inDegree: n.inDegree,
-        outDegree: n.outDegree,
-        isRoot: n.isRoot,
-        // 所有节点一样大：大小只表示连接数的话，扇形图里同一层的节点会参差不齐，
-        // 一眼看上去像两种东西（其实只是连得多连得少），反而干扰读图
-        symbolSize: baseSize,
-        itemStyle: {
-          color: this.topoNodeFill(false),
-          borderColor: TOPO_COLORS.nodeBorder,
-          borderWidth: 1,
-          shadowBlur: isDialog ? 14 : 9,
-          shadowColor: TOPO_COLORS.nodeShadow,
-        },
-        // 悬浮高亮：节点整体提亮 + 换深色描边（逐节点写）
-        emphasis: {
-          itemStyle: {
-            color: this.topoNodeFill(true),
-            borderColor: TOPO_COLORS.nodeBorderBright,
-            borderWidth: 1.8,
-            shadowBlur: isDialog ? 26 : 16,
-            shadowColor: TOPO_COLORS.nodeShadowBright,
-          },
-        },
-      }));
-      return {
-        mode,
-        W,
-        H,
-        posMap,
-        adjIndex,
-        nodeItems,
-        // 这个尺寸下节点文字最多能画几个字（buildTopoOption 的 formatter 用）
-        labelMax,
-        // 节点名是不是常显（小图看空间够不够，弹窗恒 true）
-        showNodeLabels,
-        nodeIndex: new Map(topo.nodes.map((n, i) => [n.id, i])),
-        // 命中半径（基准坐标系里的半径，随视图缩放一起放大）
-        radius: new Map(
-          topo.nodes.map((n, i) => [n.id, nodeItems[i].symbolSize / 2])
-        ),
-        // 初始位置快照：重置视图把节点放回这里。
-        // posMap 里的坐标数组都是整颗替换（不原地改），所以快照不会被拖拽弄脏
-        basePos: new Map(posMap),
-        // 画布视图（缩放 + 平移），由各系列所在 zrender 组合的 transform 实现
-        view: { k: 1, x: 0, y: 0 },
-        // 当前高亮的连线下标 / 悬浮命中 / 是否正在拖拽缩放
-        focusEdges: [],
-        hoverKey: "",
-        interacting: false,
-        edgeItems: topo.edges.map((e) => this.buildEdgeItem(e, false, posMap)),
-        focusItems: topo.edges.map((e) => this.buildEdgeItem(e, true, posMap)),
-        // 线段上的 desc 文字项 + 「连线下标 → 标签下标」的索引（拖拽时按连线找回标签）
-        edgeLabelItems: edgeLabels.items,
-        edgeLabelIndex: edgeLabels.index,
-      };
-    },
-
-    // 节点尺寸：只有两种画布尺寸，节点大小固定（不按连接数变，见 topoState 里的注释）
-    topoNodeMetrics(mode) {
-      return mode === "dialog" ? { baseSize: 26 } : { baseSize: 14 };
-    },
-
-    // 上下渐变填充：白底上靠明暗差做出体积感，比纯色块更像实体
-    topoNodeFill(bright) {
-      const c = TOPO_COLORS;
-      return new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-        { offset: 0, color: bright ? c.nodeTopBright : c.nodeTop },
-        { offset: 1, color: bright ? c.nodeBottomBright : c.nodeBottom },
-      ]);
-    },
-
-    // 构建拓扑图 option。
-    //
-    // 【为什么不用 graph 系列】echarts 4.9 的 graph + coordinateSystem:'cartesian2d' 有 bug：
-    // simpleLayout 取不到节点的 x/y，所有节点的 layout 都是 NaN，整张图什么都画不出来，
-    // 而且 GraphView 遍历边时还会因为边没有图形元素直接抛异常。
-    // 所以这里：节点 = scatter 系列，连线 = lines 系列（自带流动光点），两者共用一套坐标。
-    // x/y 轴按「1 数据单位 = 1 像素」铺满画布（grid 四边为 0、轴隐藏），
-    // 坐标在 topoState 里已经换算成像素，所以连线形状不会被拉伸
-    buildTopoOption(mode, state) {
-      const isDialog = mode === "dialog";
-      const c = TOPO_COLORS;
-      const W = state.W;
-      const H = state.H;
-      const { edgeItems, nodeItems } = state;
-      const baseSize = this.topoNodeMetrics(mode).baseSize;
-
-      return {
-        backgroundColor: "transparent",
-        animationDuration: 600,
-        grid: { left: 0, right: 0, top: 0, bottom: 0, containLabel: false },
-        xAxis: {
-          type: "value",
-          min: 0,
-          max: W,
-          boundaryGap: [0, 0],
-          show: false,
-        },
-        yAxis: {
-          type: "value",
-          min: 0,
-          max: H,
-          boundaryGap: [0, 0],
-          inverse: true,
-          show: false,
-        },
-        // 没有 tooltip / dataZoom：
-        //   悬浮信息走自绘的卡片（lines 系列在 4.9 里根本不给连线挂 tooltip），
-        //   缩放平移走系列组合的 transform（见 bindTopoInteractions），都不经过 echarts 自己那套
-        //
-        // clip:false 是必需的：直角坐标系系列默认按 grid 区域裁剪，缩放/平移之后画布上的
-        // 内容会跑到 grid 之外，会被裁掉（拖动时内容一块块消失）
-        series: [
-          {
-            // 静态虚线（不含光点，所以这一层不会被 motionBlur 叠加）
-            id: TOPO_EDGE_SERIES,
-            type: "lines",
-            coordinateSystem: "cartesian2d",
-            polyline: false,
-            clip: false,
-            zlevel: TOPO_ZLEVEL_EDGE,
-            z: 2,
-            lineStyle: {
-              color: c.edgeStrong,
-              width: isDialog ? 1.2 : 1,
-              type: "dashed",
-              opacity: 1,
-            },
-            data: edgeItems,
-          },
-          {
-            // 流动光点：线条本身透明，只让 effect 的圆点沿同一条二次贝塞尔跑
-            // （和静态虚线共用同一份数据，曲率一致 ⇒ 严格重合）
-            id: TOPO_FLOW_SERIES,
-            type: "lines",
-            coordinateSystem: "cartesian2d",
-            polyline: false,
-            clip: false,
-            silent: true,
-            zlevel: TOPO_ZLEVEL_FLOW,
-            z: 2,
-            lineStyle: { opacity: 0, width: 0 },
-            // 光点收小、调淡、拖尾缩短：是背景里的流动感，不该盖过节点和连线
-            effect: {
-              show: !state.interacting,
-              period: isDialog ? 5 : 6.5,
-              trailLength: 0.14,
-              loop: true,
-              symbol: "circle",
-              symbolSize: isDialog ? 3.6 : 2.4,
-              color: c.flow,
-            },
-            data: edgeItems,
-          },
-          {
-            // 悬浮节点时高亮的那几条相邻连线（默认空，不占视觉）；
-            // 自带光点：追踪链路时流动的光只走被点亮的那几条
-            id: TOPO_FOCUS_SERIES,
-            type: "lines",
-            coordinateSystem: "cartesian2d",
-            polyline: false,
-            clip: false,
-            silent: true,
-            zlevel: TOPO_ZLEVEL_FOCUS,
-            z: 3,
-            lineStyle: {
-              color: c.edgeActive,
-              width: isDialog ? 2.2 : 1.6,
-              opacity: 0.95,
-            },
-            effect: {
-              show: true,
-              period: isDialog ? 2.2 : 2.8,
-              trailLength: 0.2,
-              loop: true,
-              symbol: "circle",
-              symbolSize: isDialog ? 4.4 : 3.2,
-              color: c.flowActive,
-            },
-            data: [],
-          },
-          {
-            // 线段上的 desc 文字。echarts 4.9 的 lines 系列不渲染 label，
-            // 所以用 scatter 把文字挂在线段中点（没有图形，只剩 label），横着画。
-            // 数据为空 = 空间不合适，desc 退回悬浮卡片；zlevel 和节点同层、z 更低，
-            // 保证文字压在连线之上、节点之下
-            //
-            // symbolSize: 2 只是拿一个 2px 的透明圆点当锚（看不见，silent 也不接事件）。
-            // ⚠️ 别指望靠 symbolSize 控制文字大小：zrender 的 RectText 默认只把**矩形**
-            // applyTransform 到视图空间、并不 setTransform，所以 label 永远按 style.fontSize
-            // 的像素值画，和元素自身的 scale 无关 —— 节点系列 symbolSize=14（缩放 7 倍）
-            // 的文字也照样是 11px。改字号请改 label.fontSize
-            id: TOPO_EDGE_LABEL_SERIES,
-            type: "scatter",
-            clip: false,
-            silent: true,
-            zlevel: TOPO_ZLEVEL_NODE,
-            z: 3,
-            symbol: "circle",
-            symbolSize: 2,
-            itemStyle: { color: "transparent" },
-            label: {
-              show: true,
-              position: "inside",
-              color: c.edgeLabel,
-              fontSize: 10.5,
-              lineHeight: 13,
-              padding: [2, 5],
-              borderRadius: 4,
-              borderColor: c.edgeLabelBorder,
-              borderWidth: 1,
-              backgroundColor: c.edgeLabelBg,
-              formatter: (p) => p.name,
-            },
-            data: state.edgeLabelItems,
-          },
-          {
-            // 节点（数据项在 topoState 里建好，拖拽时原地改坐标即可）
-            id: TOPO_NODE_SERIES,
-            type: "scatter",
-            clip: false,
-            zlevel: TOPO_ZLEVEL_NODE,
-            z: 4,
-            symbol: TOPO_NODE_SYMBOL,
-            symbolSize: baseSize,
-            label: {
-              // 弹窗里一直常显；小图里只有「摆得下」才常显（见 inlineLabelsFit），
-              // 放不下就退回「悬浮才显示」
-              show: isDialog || state.showNodeLabels,
-              position: "bottom",
-              distance: TOPO_NODE_LABEL_DISTANCE,
-              color: c.label,
-              fontSize: 11,
-              lineHeight: TOPO_NODE_LABEL_LINE_H,
-              formatter: (p) => topoNodeLabel(p.name, state.labelMax),
-            },
-            emphasis: {
-              label: {
-                show: true,
-                color: c.label,
-                fontSize: isDialog ? 12 : 11,
-                fontWeight: 700,
-                lineHeight: TOPO_NODE_LABEL_LINE_H,
-                formatter: (p) => topoNodeLabel(p.name, state.labelMax),
-              },
-            },
-            data: nodeItems,
-          },
-        ],
-      };
-    },
-
-    // 打开链路关系图放大弹窗（弹窗内文字常显、可缩放/平移）
+    // 打开链路关系图放大弹窗（弹窗内可缩放/平移）
     openTopoDialog() {
-      // 小图的卡片（含固定态）先收掉：弹窗里的卡片是另一份，留着会残留在页面层
       this.clearTopoHover("inline", true);
       this.topoDialogVisible = true;
     },
@@ -2654,41 +2853,35 @@ export default {
     },
 
     onTopoDialogClose() {
-      if (this.topoDialogChart) {
-        this.topoDialogChart.dispose();
-        this.topoDialogChart = null;
-      }
-      this._topoStates.dialog = null;
+      this.disposeTopoChart("dialog");
       this.clearTopoHover("dialog", true);
       this.topoDirty.dialog = false;
     },
 
-    // 重置视图：被拖走的节点回到初始位置，画布缩放/平移回到 1:1，
-    // 顺带清掉悬浮高亮和卡片（节点位置变化有过渡动画，点一下能看清「归位」）
+    // 重置视图：被拖走的节点回到初始位置，画布缩放/平移回到初始适应视图，
+    // 顺带清掉悬浮高亮和卡片
     resetTopoView(mode = "dialog") {
-      const chart = mode === "dialog" ? this.topoDialogChart : this.linkChart;
       const state = this._topoStates[mode];
-      if (!chart || !state) return;
-      // 1. 节点归位：位置数组整颗替换，连线的两端引用同步指过去
-      state.basePos.forEach((base, id) => {
-        this.writeTopoNodePos(state, id, base.slice());
-      });
-      // 2. 画布回正
-      state.view.x = 0;
-      state.view.y = 0;
-      state.view.k = 1;
-      state.applyView();
-      // 3. 数据整体刷一遍（含流动光点）+ 清掉高亮
-      state.hoverKey = "";
-      chart.dispatchAction({ type: "downplay", seriesId: TOPO_NODE_SERIES });
-      this.syncTopoFocus(chart, state, []);
-      state.refresh(true);
+      if (!state || !state.graph) return;
+      const graph = state.graph;
       this.clearTopoHover(mode, true);
+      graph.setAutoPaint(false);
+      state.basePos.forEach((pos, id) => {
+        state.posMap.set(id, [pos[0], pos[1]]);
+        const item = graph.findById(id);
+        if (item) graph.updateItem(item, { x: pos[0], y: pos[1] });
+      });
+      graph.setAutoPaint(true);
+      if (state.edgeLabelIdx.length) this.refreshTopoEdgeLabels(state);
+      graph.zoomTo(state.initialZoom);
+      graph.fitCenter();
+      this.updateTopoLabels(state);
       this.topoDirty[mode] = false;
-      zrSetCursor(chart, "grab");
+      state.el.style.cursor = "grab";
+      graph.paint();
     },
 
-    // 容器尺寸变化后重排：轴范围要按新尺寸重算，直接 resize 会拉伸变形
+    // 容器尺寸变化后重排：布局和初始缩放都要按新尺寸重算，直接 resize 会拉伸变形
     scheduleInlineRedraw() {
       if (this._topoRedrawTimer) clearTimeout(this._topoRedrawTimer);
       this._topoRedrawTimer = setTimeout(() => {
@@ -4128,13 +4321,14 @@ $stat-colors: (
     background-size: 22px 22px, 100% 100%, 100% 100%;
   }
 
-  /* ECharts 画布层：铺满容器、独立占一个节点（卡片必须是它的兄弟，不能放在里面） */
+  /* G6 画布层：铺满容器、独立占一个节点（卡片必须是它的兄弟，不能放在里面） */
   &__canvas {
     position: absolute;
     left: 0;
     top: 0;
     width: 100%;
     height: 100%;
+    user-select: none;
   }
 
   /* 无链路数据时的占位：和图表容器同一个盒子（虚线边框表示“待接入”），
@@ -4271,6 +4465,35 @@ $stat-colors: (
     color: #909399;
   }
 
+  /* 集群节点：包含的 snode 名单（固定后可滚动查看 / 选中复制） */
+  &__members {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px dashed #e8eef7;
+  }
+
+  &__members-title {
+    font-size: 11px;
+    line-height: 1.5;
+    color: #8a94a6;
+  }
+
+  &__members-list {
+    margin: 2px 0 0;
+    padding: 0;
+    list-style: none;
+    max-height: 90px;
+    overflow-y: auto;
+    font-size: 11px;
+    line-height: 18px;
+    color: #4d6785;
+    user-select: text;
+
+    li {
+      word-break: break-all;
+    }
+  }
+
   /* 链路描述：后端返回 desc 字段才出现，没有就整段不渲染 */
   &__desc {
     margin: 6px 0 0;
@@ -4319,6 +4542,32 @@ $stat-colors: (
   gap: 10px;
 }
 
+/* 聚焦配色图例（弹窗顶部）：上游 / 下游两条小色条 */
+.profile-topo-dialog__legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: #7b8da8;
+  white-space: nowrap;
+
+  i {
+    display: inline-block;
+    width: 12px;
+    height: 3px;
+    border-radius: 2px;
+  }
+
+  .is-up {
+    background: #e08a2e;
+  }
+
+  .is-down {
+    margin-left: 8px;
+    background: #1f9d8f;
+  }
+}
+
 .profile-topo-dialog__tip {
   font-size: 11.5px;
   color: #a6b1bf;
@@ -4345,13 +4594,14 @@ $stat-colors: (
   background-size: 22px 22px, 100% 100%, 100% 100%;
 }
 
-/* ECharts 画布层：铺满弹窗容器，和悬浮卡片互不干扰（同小图） */
+/* G6 画布层：铺满弹窗容器，和悬浮卡片互不干扰（同小图） */
 .profile-topo-dialog__canvas {
   position: absolute;
   left: 0;
   top: 0;
   width: 100%;
   height: 100%;
+  user-select: none;
 }
 
 /* ============ 组件配套文件弹窗（一个文件一个 tab） ============ */

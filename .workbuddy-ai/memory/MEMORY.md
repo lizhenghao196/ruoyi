@@ -62,6 +62,7 @@
 - 详见 `REF-order-gantt.md`。
 
 ## 系统画像（systemProfile）
+- ⚠️ 链路关系图 **2026-12-17 已换 G6 4.8**（`@antv/g6`，`vue.config.js` 需 transpile `@antv/g6*`）：自上而下不变、不分组、不折叠；默认只画点、放大才显示节点名（字号屏幕恒定 11px + 碰撞贪心，hub 优先）；悬浮节点入边琥珀/出边青绿、其余淡出；**全部用曲线（曾试过正交总线，用户明确否掉，别再上）**；`buildTopology` 排序=多轮重心法+相邻交换，大图再按连线横向聚拢（`minGap`，同簇更紧、簇间留白）；详情见 `2026-12-17.md` 与 REF 顶部提示（旧 echarts 段落已作废）。
 - ⚠️ **右侧链路图 = 选中组件的 key + 它下游整条链**（向下闭包）：`filterLinksByClusters` 只认 fnode、全等，不看终点。**根只认 `expandedClusters`**；`集群关系[组件].nodes` **绝不能并进根集合**，只在「全展开却零命中」兜底；闭包后剔掉「已收起集群」起点的边。
 - ⚠️ **主机列表折叠态与链路图共用 `openClusters`**：根集合 = `linkRootNames`；**默认只展开第一个集群**（唯一入口 `defaultOpenClusters()`）；写一律走 `setOpenClusters()`；`toggleAllClusters` 是切换语义。
 - ⚠️ **echarts 4.9 `lines` 不渲染 label** ⇒ desc 用 scatter 挂锚点，且 `symbol:'none'` 元素根本不创建（用 `circle`+透明）。「空间合适」= 节点≤14 且线段≤12 且每条带 desc 线段 ≥60px，一条不满足就**全部**退回悬浮卡片。

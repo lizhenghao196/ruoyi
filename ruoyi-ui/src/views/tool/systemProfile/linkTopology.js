@@ -64,6 +64,12 @@ export function normalizeLinks(raw) {
         link[k] = extra[k];
       });
     }
+    // 可选的集群字段：去空白，空串视为没有（保持普通节点）
+    if (link.node_cluster_name != null) {
+      const cn = String(link.node_cluster_name).trim();
+      if (cn) link.node_cluster_name = cn;
+      else delete link.node_cluster_name;
+    }
     out.push(link);
   });
   return out;
@@ -199,10 +205,66 @@ export function buildTopology(links, options = {}) {
   const opts = {
     colGap: 150,
     layerGap: 120,
+    minGap: 0,
     curveness: 0.14,
     ...options,
   };
-  const list = Array.isArray(links) ? links : [];
+  const rawList = Array.isArray(links) ? links : [];
+
+  // ---------- 0. 集群节点聚合（可选字段 node_cluster_name） ----------
+  // 链路对象带 node_cluster_name 时：该链路的 snode 属于这个集群；所有同名集群里的
+  // snode 合并成一个「集群节点」（内部 id 带前缀，避免和真实节点重名），指向它们的
+  // 多条连线合并成一条（desc 去重后拼接）；没带该字段的链路保持普通节点。
+  // 同一节点只要在任一带字段的链路里作为 snode 出现过，全局都归到该集群节点下，
+  // 避免它在图上同时以「集群成员」和「普通节点」出现两次。
+  const CLUSTER_ID_PREFIX = "__cluster__:";
+  const clusterOf = new Map(); // 原始节点名 -> 集群名
+  const clusterMembers = new Map(); // 集群名 -> [snode...]
+  rawList.forEach((e) => {
+    if (!e) return;
+    const cn =
+      e.node_cluster_name == null ? "" : String(e.node_cluster_name).trim();
+    if (!cn) return;
+    const node = e.target == null ? "" : String(e.target);
+    if (!node) return;
+    if (!clusterMembers.has(cn)) clusterMembers.set(cn, []);
+    const arr = clusterMembers.get(cn);
+    if (arr.indexOf(node) < 0) arr.push(node);
+    if (!clusterOf.has(node)) clusterOf.set(node, cn);
+  });
+  const clusterIdOf = (cn) => CLUSTER_ID_PREFIX + cn;
+  const clusterNameById = new Map();
+  clusterMembers.forEach((_, cn) => clusterNameById.set(clusterIdOf(cn), cn));
+  const mapNodeId = (id) => {
+    const cn = clusterOf.get(id);
+    return cn ? clusterIdOf(cn) : id;
+  };
+  const list = [];
+  const effByKey = new Map();
+  rawList.forEach((e) => {
+    if (!e) return;
+    const source = e.source == null ? "" : String(e.source);
+    const target = e.target == null ? "" : String(e.target);
+    if (!source || !target) return;
+    const s = mapNodeId(source);
+    const t = mapNodeId(target);
+    if (s === t) return; // 合并进同一集群后的内部边，不画
+    const key = s + "\u0000" + t;
+    const prev = effByKey.get(key);
+    if (prev) {
+      // 多根连线合并成一根：desc 去重后用中文分号拼接，没有 desc 的忽略
+      const add = e.desc == null ? "" : String(e.desc).trim();
+      if (add) {
+        const cur = prev.desc == null ? "" : String(prev.desc).trim();
+        if (!cur) prev.desc = add;
+        else if (cur.split("；").indexOf(add) < 0) prev.desc = cur + "；" + add;
+      }
+      return;
+    }
+    const eff = { ...e, source: s, target: t };
+    effByKey.set(key, eff);
+    list.push(eff);
+  });
 
   // ---------- 1. 节点集合与邻接表（保持首次出现顺序） ----------
   const nodeIds = [];
@@ -279,17 +341,22 @@ export function buildTopology(links, options = {}) {
   });
   const layerCount = maxDepth + 1;
 
-  // ---------- 4. 分层 + 层内两轮重心法排序 ----------
+  // ---------- 4. 分层 + 层内排序（多轮重心法 + 相邻交换） ----------
   const layers = [];
   for (let i = 0; i < layerCount; i += 1) layers.push([]);
   nodeIds.forEach((id) => layers[depth.get(id)].push(id));
-  const slotOf = new Map(); // id -> 层内水平序号（可为小数，居中在 0 两侧）
+  const posOf = new Map(); // id -> 层内下标
+  const slotOf = new Map(); // id -> 居中后的水平槽位（可为小数）
   const assignSlots = () => {
     layers.forEach((layer) => {
-      layer.forEach((id, i) => slotOf.set(id, i - (layer.length - 1) / 2));
+      layer.forEach((id, i) => {
+        posOf.set(id, i);
+        slotOf.set(id, i - (layer.length - 1) / 2);
+      });
     });
   };
-  // 邻居重心的均值（邻居不在同层时忽略）
+  assignSlots();
+  // 邻居重心的均值（跨层邻居用其所在层的槽位，仍能反映大致方位）
   const bary = (id, neighbors) => {
     let sum = 0;
     let n = 0;
@@ -299,34 +366,170 @@ export function buildTopology(links, options = {}) {
       sum += s;
       n += 1;
     });
-    return n ? sum / n : 0;
+    return n ? sum / n : null;
   };
-  assignSlots();
-  // 4a. 按父节点重心（上层 → 下层）
-  for (let i = 1; i < layerCount; i += 1) {
-    layers[i].sort((a, b) => bary(a, dagIn.get(a)) - bary(b, dagIn.get(b)));
-    assignSlots();
+  // 只取「相邻层之间」的边参与排序与交叉计算（跨层长边不参与，避免把两端硬拽偏）
+  const adjOut = new Map(nodeIds.map((id) => [id, []]));
+  const adjIn = new Map(nodeIds.map((id) => [id, []]));
+  nodeIds.forEach((u) => {
+    dagOut.get(u).forEach((v) => {
+      if (depth.get(v) === depth.get(u) + 1) {
+        adjOut.get(u).push(v);
+        adjIn.get(v).push(u);
+      }
+    });
+  });
+  // 4a. 多轮重心法：下扫按父节点对齐、上扫按子节点对齐，直到不再变化（最多 8 轮）
+  for (let round = 0; round < 8; round += 1) {
+    let moved = false;
+    for (let i = 1; i < layerCount; i += 1) {
+      const layer = layers[i];
+      const before = layer.slice();
+      layer.sort((a, b) => {
+        const va = bary(a, adjIn.get(a));
+        const vb = bary(b, adjIn.get(b));
+        if (va == null && vb == null) return posOf.get(a) - posOf.get(b);
+        if (va == null) return 1;
+        if (vb == null) return -1;
+        return va - vb;
+      });
+      if (layer.some((id, k) => id !== before[k])) moved = true;
+      assignSlots();
+    }
+    for (let i = layerCount - 2; i >= 0; i -= 1) {
+      const layer = layers[i];
+      const before = layer.slice();
+      layer.sort((a, b) => {
+        const va = bary(a, adjOut.get(a));
+        const vb = bary(b, adjOut.get(b));
+        if (va == null && vb == null) return posOf.get(a) - posOf.get(b);
+        if (va == null) return 1;
+        if (vb == null) return -1;
+        return va - vb;
+      });
+      if (layer.some((id, k) => id !== before[k])) moved = true;
+      assignSlots();
+    }
+    if (!moved) break;
   }
-  // 4b. 按子节点重心（下层 → 上层）
-  for (let i = layerCount - 2; i >= 0; i -= 1) {
-    layers[i].sort((a, b) => bary(a, dagOut.get(a)) - bary(b, dagOut.get(b)));
-    assignSlots();
+  const swapDelta = (a, b) => {
+    let d = 0;
+    const oa = adjOut.get(a);
+    const ob = adjOut.get(b);
+    for (let i = 0; i < oa.length; i += 1) {
+      for (let j = 0; j < ob.length; j += 1) {
+        const xa = posOf.get(oa[i]);
+        const xb = posOf.get(ob[j]);
+        if (xa === xb) continue;
+        d += (xa < xb ? 1 : 0) - (xa > xb ? 1 : 0);
+      }
+    }
+    const ia = adjIn.get(a);
+    const ib = adjIn.get(b);
+    for (let i = 0; i < ia.length; i += 1) {
+      for (let j = 0; j < ib.length; j += 1) {
+        const xa = posOf.get(ia[i]);
+        const xb = posOf.get(ib[j]);
+        if (xa === xb) continue;
+        d += (xa < xb ? 1 : 0) - (xa > xb ? 1 : 0);
+      }
+    }
+    return d;
+  };
+  for (let round = 0; round < 10; round += 1) {
+    let improved = false;
+    for (let i = 0; i < layerCount; i += 1) {
+      const layer = layers[i];
+      for (let k = 0; k < layer.length - 1; k += 1) {
+        const a = layer[k];
+        const b = layer[k + 1];
+        if (swapDelta(a, b) < 0) {
+          layer[k] = b;
+          layer[k + 1] = a;
+          posOf.set(a, k + 1);
+          posOf.set(b, k);
+          improved = true;
+        }
+      }
+    }
+    if (!improved) break;
   }
   assignSlots();
 
   const maxLayerSize = layers.reduce((m, l) => Math.max(m, l.length), 0);
 
+  // 4c. 可选：按连线把相连节点横向拉近（保持层内顺序不变，最小间距 minGap）。
+  // 弹簧力让有连线的节点靠拢，再按层内顺序投影保证相邻节点不小于 minGap；
+  // 这样同簇节点紧凑、不同簇之间自然留出空隙，连线更短。
+  const xOf = new Map();
+  if (opts.minGap && opts.minGap > 0) {
+    layers.forEach((layer) => {
+      layer.forEach((id, i) => {
+        xOf.set(id, (i - (layer.length - 1) / 2) * opts.colGap);
+      });
+    });
+    const kLink = 0.02;
+    const iters = 140;
+    for (let it = 0; it < iters; it += 1) {
+      const force = new Map(nodeIds.map((id) => [id, 0]));
+      edges.forEach((e) => {
+        const xs = xOf.get(e.source);
+        const xt = xOf.get(e.target);
+        const f = (xt - xs) * kLink;
+        force.set(e.source, force.get(e.source) + f);
+        force.set(e.target, force.get(e.target) - f);
+      });
+      const cool = 0.5 * (1 - it / iters) + 0.15;
+      nodeIds.forEach((id) => {
+        const f = force.get(id) * cool;
+        xOf.set(id, xOf.get(id) + Math.max(-25, Math.min(25, f)));
+      });
+      layers.forEach((layer) => {
+        for (let i = 1; i < layer.length; i += 1) {
+          const prev = xOf.get(layer[i - 1]);
+          const cur = xOf.get(layer[i]);
+          if (cur - prev < opts.minGap) xOf.set(layer[i], prev + opts.minGap);
+        }
+        const first = xOf.get(layer[0]);
+        const last = xOf.get(layer[layer.length - 1]);
+        const shift = -(first + last) / 2;
+        layer.forEach((id) => xOf.set(id, xOf.get(id) + shift));
+      });
+    }
+  } else {
+    nodeIds.forEach((id) => xOf.set(id, slotOf.get(id) * opts.colGap));
+  }
+  let minX = Infinity;
+  let maxX = -Infinity;
+  nodeIds.forEach((id) => {
+    const x = xOf.get(id);
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+  });
+
   // ---------- 5. 世界坐标（与画布尺寸无关，渲染时再等比映射） ----------
-  const nodes = nodeIds.map((id) => ({
-    id,
-    layer: depth.get(id),
-    degree: outMap.get(id).length + inMap.get(id).length,
-    inDegree: inMap.get(id).length,
-    outDegree: outMap.get(id).length,
-    x: slotOf.get(id) * opts.colGap,
-    y: depth.get(id) * opts.layerGap,
-    isRoot: indeg.get(id) === 0 && depth.get(id) === 0,
-  }));
+  const nodes = nodeIds.map((id) => {
+    const clusterName = clusterNameById.get(id);
+    const isCluster = clusterName != null;
+    const node = {
+      id,
+      // 展示名：普通节点就是原名；集群节点显示 node_cluster_name
+      displayName: isCluster ? clusterName : id,
+      isCluster,
+      layer: depth.get(id),
+      degree: outMap.get(id).length + inMap.get(id).length,
+      inDegree: inMap.get(id).length,
+      outDegree: outMap.get(id).length,
+      x: xOf.get(id),
+      y: depth.get(id) * opts.layerGap,
+      isRoot: indeg.get(id) === 0 && depth.get(id) === 0,
+    };
+    if (isCluster) {
+      // 点击集群节点时展示：该集群下所有链路对象的 snode（去重，保持首次出现顺序）
+      node.clusterMembers = (clusterMembers.get(clusterName) || []).slice();
+    }
+    return node;
+  });
 
   const outEdges = edges.map((e, i) => {
     const from = depth.get(e.source);
@@ -344,7 +547,6 @@ export function buildTopology(links, options = {}) {
     };
   });
 
-  const halfW = ((maxLayerSize - 1) / 2) * opts.colGap + opts.colGap * 0.5;
   const centerY = (layerCount - 1) * 0.5 * opts.layerGap;
   const height = (layerCount - 1) * opts.layerGap + opts.layerGap * 0.6;
   return {
@@ -352,7 +554,7 @@ export function buildTopology(links, options = {}) {
     edges: outEdges,
     layerCount,
     maxLayerSize,
-    width: halfW * 2,
+    width: maxX - minX + opts.colGap,
     height,
     centerX: 0,
     centerY,
