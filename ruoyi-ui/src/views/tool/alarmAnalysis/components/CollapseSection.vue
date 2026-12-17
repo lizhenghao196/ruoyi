@@ -9,6 +9,7 @@
       <i v-if="icon" :class="['cs__icon', icon]" />
       <span class="cs__title">{{ title }}</span>
       <span v-if="badge" class="cs__badge">{{ badge }}</span>
+      <slot name="extra" />
       <i :class="['cs__caret', 'el-icon-arrow-down', { 'is-collapsed': collapsed }]" />
     </div>
 

@@ -290,3 +290,11 @@ Element 的 `.el-table--border { border-right: none; border-bottom: none }` **�
   验「表格底部横线真的画出来了」「导航与右侧等高（gap === 0）」「压力 15 个一级」「窄屏 1000px」。
   配套 `png_pixels.mjs`（自写极简 PNG 解码器）。
   ⚠️ 像素断言的判据坑见技能 `ruoyi-ui-node-verify` 的「浏览器视觉校验」一节。
+
+## 指标一 / 指标二 + 智能（无人化）（2026-12-17）
+- 指标区标题行有「指标一 / 指标二」分段切换（`CollapseSection` 的 `#extra` 插槽 + `@click.stop`），默认 **指标二**。
+- 指标二 5 项顺序唯一来源 `shape.js: METRIC_ORDER_2`：AI处置量 / AI处置率 / 智能（无人化）处置量 / 智能（无人化）处置率 / 告警总量。
+  ⚠️ 指标二不能用 `orderMetrics()`（它的 `METRIC_ORDER` 里没有智能两项，会把告警总量排到前面）→ 用 `buildMetricTwoMetrics` 按插入顺序直接 `toMetrics`。
+- 主页面点「查询」时并发调 `getAlarmReport`（日期 = **主页面**日期组件范围，不是图表弹窗的；组别 = 主页面 teamName），`buildUnmannedSummary` 算 Σ count / avg rate（只算有值的天，rate 输出 `'xx.xx%'`）；图表接口失败单独 catch 成 null，指标二对应项显示 `-`，不拖垮主列表。
+- 图表：`SERIES_DEFS` 新增 `unmanned_dealt_count`（上块折线，`#EC4899`）与 `unmanned_dealt_rate`（下块柱状，`#06B6D4`）；弹窗第 4 张卡改为「智能（无人化）处置率（均值）」= `summary.unmannedRate`。
+- `_mockAlarmChart.js` 已同步产出 `unmanned_dealt_count` / `unmanned_dealt_rate`（rate 按占 total_alerts 算，与 ai_dealt_rate 同口径）。

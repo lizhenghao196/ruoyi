@@ -150,8 +150,8 @@ export default {
           icon: 'el-icon-cpu'
         },
         {
-          label: 'AI关单率（均值）',
-          value: this.fmtPct(summary.closedRate),
+          label: '智能（无人化）处置率（均值）',
+          value: this.fmtPct(summary.unmannedRate),
           tone: 'violet',
           icon: 'el-icon-finished'
         }

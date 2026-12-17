@@ -93,8 +93,10 @@ export const SERIES_DEFS = [
   { key: 'total_alerts', name: '告警总量', axis: 'count', color: '#8C97AB' },
   { key: 'ai_dealt_count', name: 'AI处置量', axis: 'count', color: '#3B82F6' },
   { key: 'ai_closed_count', name: 'AI关闭量', axis: 'count', color: '#10B981' },
+  { key: 'unmanned_dealt_count', name: '智能（无人化）处置量', axis: 'count', color: '#EC4899' },
   { key: 'ai_dealt_rate', name: 'AI处置率', axis: 'rate', color: '#F59E0B' },
-  { key: 'ai_closed_rate', name: 'AI关单率', axis: 'rate', color: '#7C3AED' }
+  { key: 'ai_closed_rate', name: 'AI关单率', axis: 'rate', color: '#7C3AED' },
+  { key: 'unmanned_dealt_rate', name: '智能（无人化）处置率', axis: 'rate', color: '#06B6D4' }
 ]
 
 /**
@@ -171,8 +173,8 @@ function tipValue(series, value) {
  * 图表模型 → echarts option
  *
  * 布局（上下两块 grid，共用横轴 + tooltip 联动）：
- *   ┌ 上块 grid[0]：告警总量 / AI处置量 / AI关闭量（条数，平滑折线 + 淡渐变面积）
- *   └ 下块 grid[1]：AI处置率 / AI关单率（0~100%，固定 25 一档，渐变柱状 + 数值标签）
+ *   ┌ 上块 grid[0]：告警总量 / AI处置量 / AI关闭量 / 智能（无人化）处置量（条数，平滑折线 + 淡渐变面积）
+ *   └ 下块 grid[1]：AI处置率 / AI关单率 / 智能（无人化）处置率（0~100%，固定 25 一档，渐变柱状 + 数值标签）
  *
  * 为什么不用双 y 轴叠在一张图：五条线挤在同一个绘图区，两条虚线的百分比和三条实线的
  * 条数互相压着，既看不清也难看。拆成上下两块后，两块各自有独立的刻度基准。
@@ -404,7 +406,42 @@ export function buildSummary(model) {
     totalAlerts,
     dailyAvg: days > 0 ? totalAlerts / days : 0,
     dealtRate: avgOf(find('ai_dealt_rate')),
-    closedRate: avgOf(find('ai_closed_rate'))
+    closedRate: avgOf(find('ai_closed_rate')),
+    unmannedRate: avgOf(find('unmanned_dealt_rate'))
+  }
+}
+
+/**
+ * 图表接口载荷 → 「指标二」里的智能（无人化）两项：
+ *   count = Σ unmanned_dealt_count（累加）
+ *   rate  = avg(unmanned_dealt_rate)（只算有值的天，保留两位小数 + %）
+ *
+ * 没有可用行时两项都返回 null（页面显示 '-'），不要当成 0。
+ *
+ * @param {Array} payload `pickPayload(res)` 的结果（行数组）
+ * @returns {{count: Number|null, rate: String|null}}
+ */
+export function buildUnmannedSummary(payload) {
+  const rows = Array.isArray(payload) ? payload.filter((row) => row && typeof row === 'object') : []
+  let countSum = 0
+  let countHas = false
+  let rateSum = 0
+  let rateDays = 0
+  rows.forEach((row) => {
+    const count = toNumber(row.unmanned_dealt_count)
+    if (count !== null) {
+      countSum += count
+      countHas = true
+    }
+    const rate = toNumber(row.unmanned_dealt_rate)
+    if (rate !== null) {
+      rateSum += rate
+      rateDays += 1
+    }
+  })
+  return {
+    count: countHas ? countSum : null,
+    rate: rateDays > 0 ? `${(rateSum / rateDays).toFixed(2)}%` : null
   }
 }
 
@@ -462,6 +499,7 @@ export default {
   buildChartModel,
   buildOption,
   buildSummary,
+  buildUnmannedSummary,
   defaultRange,
   toTeamName,
   buildReportParams

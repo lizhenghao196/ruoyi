@@ -1,5 +1,5 @@
-import request from '@/utils/request'
-import { analyzeRes } from '../../../mockData/res'
+import request from "@/utils/request";
+import { analyzeRes } from "../../../mockData/res";
 
 /**
  * 演示 / 真实接口开关 —— **就放在本文件，不另建 _mockFlag*.js**
@@ -16,7 +16,7 @@ import { analyzeRes } from '../../../mockData/res'
  * 写死的 mock（真实地址还没定，注释里留着占位），不受这里影响。
  * ==========================================================================
  */
-let USE_MOCK = true
+let USE_MOCK = true;
 
 /**
  * 主列表（点击「查询」）的开关 —— **与上面的图表开关互不影响**
@@ -30,19 +30,19 @@ let USE_MOCK = true
  * ⚠️ 本文件同样在 vue.config.js 的 INLINE_FLAG_FILES 白名单里。
  * ==========================================================================
  */
-let USE_MOCK_ANALYZE = false
+let USE_MOCK_ANALYZE = true;
 
 /**
  * 主列表接口地址 —— **原样用，不许拼 /dev-api 或 /prod-api**（用户 2026-12-08 明确要求）。
  * 网关按这个前缀路由，多套一层前缀就会 404。
  */
-const ANALYZE_API_URL = '/monthly-report-api/osenv/cap/event/analyze'
+const ANALYZE_API_URL = "/monthly-report-api/osenv/cap/event/analyze";
 
 /** 主列表 baseURL：直接打根路径，前缀由后端路径自己带 */
-const ANALYZE_BASE_URL = '/'
+const ANALYZE_BASE_URL = "/";
 
 /** 图表接口地址（后端拼写就是 repot，别「顺手修正」成 report） */
-const REPORT_API_URL = '/proxy/event_ai_repot/api/ai/report'
+const REPORT_API_URL = "/proxy/event_ai_repot/api/ai/report";
 
 /**
  * 图表接口的 baseURL —— 直接打**根路径**，不套 `/dev-api` 前缀。
@@ -50,11 +50,11 @@ const REPORT_API_URL = '/proxy/event_ai_repot/api/ai/report'
  * ⚠️ 本地 dev server 只代理 /dev-api，所以 USE_MOCK=false 时本地会打不到后端，
  *    需要网关 / nginx 转发（与休假报备两页同一个坑）。
  */
-const REPORT_BASE_URL = '/'
+const REPORT_BASE_URL = "/";
 
 /** 按需加载 mock 实现（USE_MOCK=false 时这一支不会执行，mock 文件也就不会被加载） */
 function mockApi(name, ...args) {
-  return import('./_mockAlarmChart').then((mod) => mod[name](...args))
+  return import("./_mockAlarmChart").then((mod) => mod[name](...args));
 }
 
 /**
@@ -105,10 +105,10 @@ function mockApi(name, ...args) {
  * @returns {*} 载荷
  */
 export function pickPayload(res) {
-  if (!res || typeof res !== 'object') return null
-  if (res.data !== undefined && res.data !== null) return res.data
-  if (res.rows !== undefined && res.rows !== null) return res.rows
-  return null
+  if (!res || typeof res !== "object") return null;
+  if (res.data !== undefined && res.data !== null) return res.data;
+  if (res.rows !== undefined && res.rows !== null) return res.rows;
+  return null;
 }
 
 /**
@@ -124,20 +124,20 @@ export function getAlarmAnalysis(params) {
       setTimeout(() => {
         resolve({
           code: 200,
-          msg: 'success',
-          data: JSON.parse(JSON.stringify(analyzeRes))
-        })
-      }, 300)
-    })
+          msg: "success",
+          data: JSON.parse(JSON.stringify(analyzeRes)),
+        });
+      }, 300);
+    });
   }
 
   // 真实接口（⚠️ 地址里不许再加 /dev-api / /prod-api 前缀）
   return request({
     baseURL: ANALYZE_BASE_URL,
     url: ANALYZE_API_URL,
-    method: 'get',
-    params
-  })
+    method: "get",
+    params,
+  });
 }
 
 /**
@@ -156,7 +156,8 @@ export function getAlarmAnalysis(params) {
  *       team_name: '科室（汇总）',
  *       total_alerts: 336,
  *       ai_dealt_count: 329,  ai_dealt_rate: '97.92',       // ⚠️ 百分比是字符串
- *       ai_closed_count: 186, ai_closed_rate: '56.53'
+ *       ai_closed_count: 186, ai_closed_rate: '56.53',
+ *       unmanned_dealt_count: 273, unmanned_dealt_rate: '82.87'  // 智能（无人化）处置量 / 率
  *     } ],
  *     start_date, end_date, team_name, total
  *   }
@@ -166,14 +167,14 @@ export function getAlarmAnalysis(params) {
  */
 export function getAlarmReport(params) {
   if (USE_MOCK) {
-    return mockApi('getAlarmReport', params)
+    return mockApi("getAlarmReport", params);
   }
   return request({
     baseURL: REPORT_BASE_URL,
     url: REPORT_API_URL,
-    method: 'get',
-    params
-  })
+    method: "get",
+    params,
+  });
 }
 
-export default { getAlarmAnalysis, getAlarmReport, pickPayload }
+export default { getAlarmAnalysis, getAlarmReport, pickPayload };

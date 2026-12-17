@@ -57,6 +57,44 @@ export const METRIC_ORDER = [
   '告警总量'
 ]
 
+/**
+ * 「指标二」的展示顺序 —— 同样只此一份。
+ *
+ * 前两项和最后一项取自主列表接口的指标；中间两项「智能（无人化）」来自图表接口
+ * （unmanned_dealt_count 累加 / unmanned_dealt_rate 均值），由 index.vue 组装后传入。
+ */
+export const METRIC_ORDER_2 = [
+  'AI处置量',
+  'AI处置率',
+  '智能（无人化）处置量',
+  '智能（无人化）处置率',
+  '告警总量'
+]
+
+/**
+ * 组装「指标二」的指标列表。
+ *
+ * @param {Array<{key, value}>} metrics 指标一（主列表接口）的指标项
+ * @param {{count: Number|null, rate: String|null}} unmanned 图表接口算出的智能（无人化）两项
+ * @returns {Array} 按 METRIC_ORDER_2 排列的指标项（toMetrics 产物）
+ */
+export function buildMetricTwoMetrics(metrics, unmanned) {
+  if (!Array.isArray(metrics) || metrics.length === 0) return []
+  const source = {}
+  metrics.forEach((metric) => {
+    if (metric && metric.key !== undefined) source[metric.key] = metric.value
+  })
+  const extra = unmanned || {}
+  const raw = {}
+  METRIC_ORDER_2.forEach((key) => {
+    if (key === '智能（无人化）处置量') raw[key] = extra.count
+    else if (key === '智能（无人化）处置率') raw[key] = extra.rate
+    else raw[key] = source[key]
+  })
+  // 保持 METRIC_ORDER_2 的插入顺序，不能再走 orderMetrics（它的表里没有智能两项）
+  return toMetrics(raw)
+}
+
 /** 指标名 → 顺序位次（未列出的指标统一排在最后） */
 const METRIC_INDEX = METRIC_ORDER.reduce((map, name, index) => {
   map[name] = index
@@ -405,6 +443,8 @@ export default {
   METRICS_KEY,
   METRIC_GROUP_NAME,
   METRIC_ORDER,
+  METRIC_ORDER_2,
+  buildMetricTwoMetrics,
   ALL_GROUPS,
   isPlain,
   isScalar,

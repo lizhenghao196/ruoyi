@@ -73,6 +73,8 @@ function makeRow(d, teamName) {
   // 处置率 62%~91%、关单率占已处置的 42%~66%，保证 rate 与 count 自洽
   const dealt = Math.min(total, Math.round(total * (62 + (seed % 30)) / 100))
   const closed = Math.round(dealt * (42 + ((seed >> 3) % 25)) / 100)
+  // 智能（无人化）处置量：不超过 AI 处置量；处置率同样按「占告警总量」算
+  const unmanned = Math.round(dealt * (50 + ((seed >> 5) % 45)) / 100)
   return {
     statistics_date: rfc1123(d),
     team_name: teamName,
@@ -80,7 +82,9 @@ function makeRow(d, teamName) {
     ai_dealt_count: dealt,
     ai_dealt_rate: rate(dealt, total),
     ai_closed_count: closed,
-    ai_closed_rate: rate(closed, total)
+    ai_closed_rate: rate(closed, total),
+    unmanned_dealt_count: unmanned,
+    unmanned_dealt_rate: rate(unmanned, total)
   }
 }
 

@@ -96,14 +96,29 @@
       <template v-else>
         <!-- 指标：后端按 P1/P2 返回，页面上合并成一条，顺序由 shape.js 的 METRIC_ORDER 决定 -->
         <collapse-section
-          v-if="metricGroups.length > 0"
+          v-if="activeMetricGroups.length > 0"
           title="指标"
           icon="el-icon-data-analysis"
           :badge="metricsBadge"
           :collapsed="!!collapsed[metricsKey]"
           @toggle="toggleSection(metricsKey)"
         >
-          <metric-cards :groups="metricGroups" />
+          <!-- 指标一 / 指标二 切换（默认指标二） -->
+          <template #extra>
+            <div class="aa-metric-mode" @click.stop>
+              <button
+                v-for="mode in metricModes"
+                :key="mode"
+                type="button"
+                class="aa-metric-mode__btn"
+                :class="{ 'is-active': metricMode === mode }"
+                @click="metricMode = mode"
+              >
+                {{ mode }}
+              </button>
+            </div>
+          </template>
+          <metric-cards :groups="activeMetricGroups" />
         </collapse-section>
 
         <!-- 其余区块：完全按后端返回的 key 与形态动态渲染 -->
@@ -162,8 +177,15 @@
 </template>
 
 <script>
-import { getAlarmAnalysis, pickPayload } from '@/api/tool/alarmAnalysis'
-import { buildSections, buildQueryParams, METRICS_KEY } from './shape'
+import { getAlarmAnalysis, getAlarmReport, pickPayload } from '@/api/tool/alarmAnalysis'
+import {
+  buildSections,
+  buildQueryParams,
+  buildMetricTwoMetrics,
+  METRICS_KEY,
+  METRIC_GROUP_NAME
+} from './shape'
+import { buildReportParams, buildUnmannedSummary } from './chart'
 import CollapseSection from './components/CollapseSection'
 import MetricCards from './components/MetricCards'
 import AlarmTable from './components/AlarmTable'
@@ -207,6 +229,11 @@ export default {
       metricsKey: METRICS_KEY,
       // 指标条： [ { name: '指标', metrics: [...] } ] —— 后端按 P1/P2 返回，页面合并成一条（不再区分）
       metricGroups: [],
+      // 指标二：AI处置量 / AI处置率 / 智能（无人化）处置量 / 智能（无人化）处置率 / 告警总量
+      metricGroupsTwo: [],
+      // 指标模式：指标一 / 指标二，默认显示指标二
+      metricMode: '指标二',
+      metricModes: ['指标一', '指标二'],
       // 其余区块：形态由 shape.js 判定，页面只按 kind 选渲染器
       sections: [],
       collapsed: {}, // 已收起的区块: { __metrics__/P3/人工关单/AI处置/重复性分析: true }
@@ -220,15 +247,20 @@ export default {
     }
   },
   computed: {
+    // 当前展示的指标：指标一原样；指标二用组装后的结果（没算出来时退回指标一）
+    activeMetricGroups() {
+      if (this.metricMode === '指标二' && this.metricGroupsTwo.length > 0) return this.metricGroupsTwo
+      return this.metricGroups
+    },
     // 所有可收缩的区块 key（指标 + 动态区块），供一键收起使用
     sectionKeys() {
       const keys = this.sections.map((section) => section.key)
-      return this.metricGroups.length > 0 ? [this.metricsKey].concat(keys) : keys
+      return this.activeMetricGroups.length > 0 ? [this.metricsKey].concat(keys) : keys
     },
     metricsBadge() {
-      const count = this.metricGroups.reduce((sum, group) => sum + group.metrics.length, 0)
+      const count = this.activeMetricGroups.reduce((sum, group) => sum + group.metrics.length, 0)
       // 指标已合并成一条，不再有「N 组」的概念
-      return this.metricGroups.length > 1 ? `${this.metricGroups.length} 组 · ${count} 项` : `${count} 项`
+      return this.activeMetricGroups.length > 1 ? `${this.activeMetricGroups.length} 组 · ${count} 项` : `${count} 项`
     },
     duplicateSection() {
       return this.sections.find((section) => section.kind === 'duplicate') || null
@@ -237,7 +269,7 @@ export default {
       return this.duplicateSection ? this.duplicateSection.groups.length : 0
     },
     hasData() {
-      return this.metricGroups.length > 0 || this.sections.length > 0
+      return this.activeMetricGroups.length > 0 || this.sections.length > 0
     },
     // 所有区块都已收起
     allCollapsed() {
@@ -257,13 +289,30 @@ export default {
       // 系统 ID 选填：没填就不带 systemId 字段；组别 teamName 有默认值，始终带上
       // （见 shape.js 的 buildQueryParams）
       const params = buildQueryParams(this.form)
+      // 指标二的「智能（无人化）」两项来自图表接口：日期用**主页面日期组件**的范围（不是图表弹窗里的），
+      // 组别同样取主页面当前选中的组别
+      const reportParams = buildReportParams({
+        dateRange: this.form.dateRange,
+        teamName: this.form.teamName
+      })
       this.loading = true
+      // 图表接口失败不拖垮主列表：单独 catch 成 null，指标二对应项显示 '-'
+      const reportTask = getAlarmReport(reportParams)
+        .then((res) => pickPayload(res))
+        .catch(() => null)
       // 返回 promise：便于外部（校验脚本 / 调用方）等待本次查询结束
-      return getAlarmAnalysis(params)
-        .then((res) => {
+      return Promise.all([getAlarmAnalysis(params), reportTask])
+        .then(([res, reportPayload]) => {
           const built = buildSections(pickPayload(res))
           this.metricGroups = built.metricGroups
           this.sections = built.sections
+          const metricOneMetrics = built.metricGroups.length > 0 ? built.metricGroups[0].metrics : []
+          const unmanned = reportPayload ? buildUnmannedSummary(reportPayload) : null
+          const metricTwoMetrics = buildMetricTwoMetrics(metricOneMetrics, unmanned)
+          this.metricGroupsTwo =
+            metricTwoMetrics.length > 0
+              ? [{ name: METRIC_GROUP_NAME, metrics: metricTwoMetrics }]
+              : []
           this.collapsed = {} // 新查询默认全部展开
           // 重新生成 tab 状态：整对象替换，保证新增的 key 也是响应式的
           const tabs = {}
@@ -280,6 +329,7 @@ export default {
           // 失败提示由 utils/request.js 的响应拦截器统一弹出（500 / 非成功码都会弹），
           // 这里只复位展示状态，**不要再 toast 一次**（会弹两条一样的）。
           this.metricGroups = []
+          this.metricGroupsTwo = []
           this.sections = []
           this.activeTabs = {}
           this.collapsed = {}
@@ -380,6 +430,40 @@ $text-sub: #909399;
       margin-left: 4px;
       font-size: 14px;
       color: #409eff;
+    }
+  }
+}
+
+/* 指标一 / 指标二 分段切换（指标区块标题行内，点击不触发收起） */
+.aa-metric-mode {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 2px;
+  background: #f0f3f8;
+  border-radius: 7px;
+
+  &__btn {
+    height: 24px;
+    padding: 0 12px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: #6b7280;
+    font-size: 12px;
+    line-height: 24px;
+    cursor: pointer;
+    transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+
+    &:hover {
+      color: #1d2129;
+    }
+
+    &.is-active {
+      background: #fff;
+      color: #2563eb;
+      font-weight: 600;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
     }
   }
 }
