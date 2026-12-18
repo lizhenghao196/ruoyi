@@ -341,22 +341,17 @@ export function buildTopology(links, options = {}) {
   });
   const layerCount = maxDepth + 1;
 
-  // ---------- 4. 分层 + 层内排序（多轮重心法 + 相邻交换） ----------
+  // ---------- 4. 分层 + 层内两轮重心法排序 ----------
   const layers = [];
   for (let i = 0; i < layerCount; i += 1) layers.push([]);
   nodeIds.forEach((id) => layers[depth.get(id)].push(id));
-  const posOf = new Map(); // id -> 层内下标
-  const slotOf = new Map(); // id -> 居中后的水平槽位（可为小数）
+  const slotOf = new Map(); // id -> 层内水平序号（可为小数，居中在 0 两侧）
   const assignSlots = () => {
     layers.forEach((layer) => {
-      layer.forEach((id, i) => {
-        posOf.set(id, i);
-        slotOf.set(id, i - (layer.length - 1) / 2);
-      });
+      layer.forEach((id, i) => slotOf.set(id, i - (layer.length - 1) / 2));
     });
   };
-  assignSlots();
-  // 邻居重心的均值（跨层邻居用其所在层的槽位，仍能反映大致方位）
+  // 邻居重心的均值（邻居不在同层时忽略）
   const bary = (id, neighbors) => {
     let sum = 0;
     let n = 0;
@@ -366,93 +361,18 @@ export function buildTopology(links, options = {}) {
       sum += s;
       n += 1;
     });
-    return n ? sum / n : null;
+    return n ? sum / n : 0;
   };
-  // 只取「相邻层之间」的边参与排序与交叉计算（跨层长边不参与，避免把两端硬拽偏）
-  const adjOut = new Map(nodeIds.map((id) => [id, []]));
-  const adjIn = new Map(nodeIds.map((id) => [id, []]));
-  nodeIds.forEach((u) => {
-    dagOut.get(u).forEach((v) => {
-      if (depth.get(v) === depth.get(u) + 1) {
-        adjOut.get(u).push(v);
-        adjIn.get(v).push(u);
-      }
-    });
-  });
-  // 4a. 多轮重心法：下扫按父节点对齐、上扫按子节点对齐，直到不再变化（最多 8 轮）
-  for (let round = 0; round < 8; round += 1) {
-    let moved = false;
-    for (let i = 1; i < layerCount; i += 1) {
-      const layer = layers[i];
-      const before = layer.slice();
-      layer.sort((a, b) => {
-        const va = bary(a, adjIn.get(a));
-        const vb = bary(b, adjIn.get(b));
-        if (va == null && vb == null) return posOf.get(a) - posOf.get(b);
-        if (va == null) return 1;
-        if (vb == null) return -1;
-        return va - vb;
-      });
-      if (layer.some((id, k) => id !== before[k])) moved = true;
-      assignSlots();
-    }
-    for (let i = layerCount - 2; i >= 0; i -= 1) {
-      const layer = layers[i];
-      const before = layer.slice();
-      layer.sort((a, b) => {
-        const va = bary(a, adjOut.get(a));
-        const vb = bary(b, adjOut.get(b));
-        if (va == null && vb == null) return posOf.get(a) - posOf.get(b);
-        if (va == null) return 1;
-        if (vb == null) return -1;
-        return va - vb;
-      });
-      if (layer.some((id, k) => id !== before[k])) moved = true;
-      assignSlots();
-    }
-    if (!moved) break;
+  assignSlots();
+  // 4a. 按父节点重心（上层 → 下层）
+  for (let i = 1; i < layerCount; i += 1) {
+    layers[i].sort((a, b) => bary(a, dagIn.get(a)) - bary(b, dagIn.get(b)));
+    assignSlots();
   }
-  const swapDelta = (a, b) => {
-    let d = 0;
-    const oa = adjOut.get(a);
-    const ob = adjOut.get(b);
-    for (let i = 0; i < oa.length; i += 1) {
-      for (let j = 0; j < ob.length; j += 1) {
-        const xa = posOf.get(oa[i]);
-        const xb = posOf.get(ob[j]);
-        if (xa === xb) continue;
-        d += (xa < xb ? 1 : 0) - (xa > xb ? 1 : 0);
-      }
-    }
-    const ia = adjIn.get(a);
-    const ib = adjIn.get(b);
-    for (let i = 0; i < ia.length; i += 1) {
-      for (let j = 0; j < ib.length; j += 1) {
-        const xa = posOf.get(ia[i]);
-        const xb = posOf.get(ib[j]);
-        if (xa === xb) continue;
-        d += (xa < xb ? 1 : 0) - (xa > xb ? 1 : 0);
-      }
-    }
-    return d;
-  };
-  for (let round = 0; round < 10; round += 1) {
-    let improved = false;
-    for (let i = 0; i < layerCount; i += 1) {
-      const layer = layers[i];
-      for (let k = 0; k < layer.length - 1; k += 1) {
-        const a = layer[k];
-        const b = layer[k + 1];
-        if (swapDelta(a, b) < 0) {
-          layer[k] = b;
-          layer[k + 1] = a;
-          posOf.set(a, k + 1);
-          posOf.set(b, k);
-          improved = true;
-        }
-      }
-    }
-    if (!improved) break;
+  // 4b. 按子节点重心（下层 → 上层）
+  for (let i = layerCount - 2; i >= 0; i -= 1) {
+    layers[i].sort((a, b) => bary(a, dagOut.get(a)) - bary(b, dagOut.get(b)));
+    assignSlots();
   }
   assignSlots();
 
